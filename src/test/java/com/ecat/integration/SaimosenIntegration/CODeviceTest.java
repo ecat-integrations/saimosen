@@ -698,40 +698,6 @@ public class CODeviceTest {
     }
     
     @Test
-    public void testCalibrationValueMapping() throws Exception {
-        // 测试校准浓度数值映射
-        // 测试零点校准状态
-        Object zeroCalibValue = invokePrivateMethod(coDevice, "getCalibrationValue", 
-                com.ecat.core.Device.DeviceStatus.ZERO_CALIBRATION, 0.0);
-        assertEquals(0.0, (Double) zeroCalibValue, 0.01);
-        
-        // 测试零点状态
-        Object zeroValue = invokePrivateMethod(coDevice, "getCalibrationValue", 
-                com.ecat.core.Device.DeviceStatus.ZERO, 0.0);
-        assertEquals(0.0, (Double) zeroValue, 0.01);
-        
-        // 测试跨度校准状态 - 使用实际的跨度校准浓度值
-        Object spanCalibValue = invokePrivateMethod(coDevice, "getCalibrationValue", 
-                com.ecat.core.Device.DeviceStatus.SPAN_CALIBRATION, 400.0);
-        assertEquals(400.0, (Double) spanCalibValue, 0.01);
-        
-        // 测试跨度状态 - 使用实际的跨度校准浓度值
-        Object spanValue = invokePrivateMethod(coDevice, "getCalibrationValue", 
-                com.ecat.core.Device.DeviceStatus.SPAN, 400.0);
-        assertEquals(400.0, (Double) spanValue, 0.01);
-        
-        // 测试测量状态
-        Object measureValue = invokePrivateMethod(coDevice, "getCalibrationValue", 
-                com.ecat.core.Device.DeviceStatus.MEASURE, 0.0);
-        assertEquals(0.0, (Double) measureValue, 0.01);
-        
-        // 测试跨度校准状态 - 当跨度校准浓度为0时，应该返回默认值400.0
-        Object spanCalibValueDefault = invokePrivateMethod(coDevice, "getCalibrationValue", 
-                com.ecat.core.Device.DeviceStatus.SPAN_CALIBRATION, 0.0);
-        assertEquals(400.0, (Double) spanCalibValueDefault, 0.01);
-    }
-    
-    @Test
     public void testAttributeStatusMapping() throws Exception {
         // 测试属性状态映射
         // 这里需要根据实际的DeviceStatus和AttributeStatus枚举来测试
@@ -807,6 +773,73 @@ public class CODeviceTest {
         
         // 验证跨度校准状态下的校准浓度数值应该为400
         verifyFloatAttribute("calibration_concentration", 400.0);
+    }
+
+    /**
+     * 轮询一次并返回校准浓度属性值（回写矩阵/写后保护用例共用）。
+     * 仪器校准状态码=0 测量 / 1 零点校准 / 2 跨度校准；跨度校准浓度寄存器=回读值。
+     */
+    private double pollCalibrationValue(int instrumentCalibCode, int spanRegValue) throws Exception {
+        short[] mockFloatRegisters = new short[40];
+        short[] mockU16Registers = new short[13];
+        short[] mockSpanCalibRegisters = new short[1];
+        short[] mockInstrumentCalibRegisters = new short[1];
+        for (int i = 0; i < 40; i++) mockFloatRegisters[i] = (short) (i + 1);
+        for (int i = 0; i < 13; i++) mockU16Registers[i] = (short) (i + 100);
+        mockU16Registers[12] = 0; // 报警寄存器无报警
+        mockSpanCalibRegisters[0] = (short) spanRegValue;
+        mockInstrumentCalibRegisters[0] = (short) instrumentCalibCode;
+
+        ReadHoldingRegistersResponse mockFloatResponse = mock(ReadHoldingRegistersResponse.class);
+        ReadHoldingRegistersResponse mockU16Response = mock(ReadHoldingRegistersResponse.class);
+        ReadHoldingRegistersResponse mockSpanCalibResponse = mock(ReadHoldingRegistersResponse.class);
+        ReadHoldingRegistersResponse mockInstrumentCalibResponse = mock(ReadHoldingRegistersResponse.class);
+        when(mockFloatResponse.getShortData()).thenReturn(mockFloatRegisters);
+        when(mockU16Response.getShortData()).thenReturn(mockU16Registers);
+        when(mockSpanCalibResponse.getShortData()).thenReturn(mockSpanCalibRegisters);
+        when(mockInstrumentCalibResponse.getShortData()).thenReturn(mockInstrumentCalibRegisters);
+        when(mockModbusSource.readHoldingRegisters(eq(0), eq(40)))
+            .thenReturn(CompletableFuture.completedFuture(mockFloatResponse));
+        when(mockModbusSource.readHoldingRegisters(eq(60), eq(13)))
+            .thenReturn(CompletableFuture.completedFuture(mockU16Response));
+        when(mockModbusSource.readHoldingRegisters(eq(0x3EB), eq(1)))
+            .thenReturn(CompletableFuture.completedFuture(mockSpanCalibResponse));
+        when(mockModbusSource.readHoldingRegisters(eq(0x3EE), eq(1)))
+            .thenReturn(CompletableFuture.completedFuture(mockInstrumentCalibResponse));
+
+        @SuppressWarnings("unchecked")
+        CompletableFuture<Boolean> future = coDevice.readAndUpdate(mockModbusSource);
+        assertTrue(future.get(5, TimeUnit.SECONDS));
+        return ((Number) ((NumericAttribute) coDevice.getAttrs().get("calibration_concentration"))
+                .getState().getValue()).doubleValue();
+    }
+
+    @Test
+    public void testCalibrationConcentrationWriteBackMatrix() throws Exception {
+        // 回写直写矩阵（对齐 SO2/O3/NO2 三兄弟类）：设备寄存器保存设置值，读回即设置值——
+        // 状态不影响回写。状态码全集={0 测量, 1 零点校准, 2 跨度校准, 其余→UNKNOWN}
+        // （parseDeviceStatus 映射，MAINTENANCE/ZERO/SPAN 不可达）——「状态无关」证明覆盖全枚举。
+        // 旧逻辑测量态与零点校准态硬回 0.0、跨度校准态读 0 给默认 400.0、UNKNOWN 态回 0.0，
+        // 矩阵中 (态,40) 三态与 (态,0) 跨度态必红。
+        for (int state : new int[]{0, 1, 2, 3}) {
+            assertEquals("状态码 " + state + " 回读 40 应直写 40", 40.0, pollCalibrationValue(state, 40), 0.01);
+        }
+        for (int state : new int[]{0, 1, 2, 3}) {
+            assertEquals("状态码 " + state + " 回读 0 应直写 0", 0.0, pollCalibrationValue(state, 0), 0.01);
+        }
+    }
+
+    @Test
+    public void testCalibrationWriteProtectionWindow() throws Exception {
+        // 写后 2s 保护期（markCalibrationWrite 由命令属性写 0x3EB 成功后反射调用）：
+        // 窗口内轮询即使回读=0 也取最近写入值（防设备尚未生效窗口）；
+        // 窗口过后回归寄存器回读值。时钟走包级可重写 clockSupplier，确定性推窗禁 sleep。
+        long[] now = {1_000_000L};
+        coDevice.clockSupplier = () -> now[0];
+        coDevice.markCalibrationWrite(40.0);
+        assertEquals("保护期内回读=0 应取写入值 40", 40.0, pollCalibrationValue(0, 0), 0.01);
+        now[0] += 2000L + 1; // 推过 CALIBRATION_WRITE_PROTECTION_MS=2000
+        assertEquals("保护期过后应恢复寄存器回读值 0", 0.0, pollCalibrationValue(0, 0), 0.01);
     }
     
     /**

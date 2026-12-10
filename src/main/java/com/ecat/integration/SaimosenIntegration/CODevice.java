@@ -13,6 +13,7 @@ import com.ecat.integration.ModbusIntegration.ModbusTransactionStrategy;
 import com.ecat.integration.ModbusIntegration.Tools;
 
 import java.util.HashMap;
+import java.util.function.LongSupplier;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -385,15 +386,28 @@ public class CODevice extends SmsDeviceBase {
      * @param instrumentCalibStatus 仪器校准状态数据
      * @param status 属性状态
      */
-    private void updateCalibrationAttributes(SegmentData spanCalibConcentration, 
+    // 测试时钟缝：默认系统时钟，包级可重写（单测确定性推过写后保护窗，禁 sleep）
+    LongSupplier clockSupplier = System::currentTimeMillis;
+
+    private static final long CALIBRATION_WRITE_PROTECTION_MS = 2000; // 写后 2s 保护期
+    private volatile Double lastWrittenCalibrationValue = null;
+    private volatile long lastCalibrationWriteTime = 0;
+
+    private void updateCalibrationAttributes(SegmentData spanCalibConcentration,
                                            SegmentData instrumentCalibStatus, AttributeStatus status) {
         // 更新仪器校准状态（可读）
         updateAttribute("calibration_status", instrumentCalibStatus.values[0], status);
 
-        // 更新跨度校准浓度（可读可写）
-        // updateAttribute("calibration_concentration", spanCalibConcentration.values[0], status);
-        // 根据设备状态设置校准浓度值
-        double calibrationValue = getCalibrationValue(deviceStatus, spanCalibConcentration.values[0]);
+        // 更新跨度校准浓度（可读可写）：设备寄存器保存的是设置值，读回即设置值——轮询直写读值，
+        // 与 SO2/O3/NO2 三个兄弟类一致。写后 2s 保护期内改用最近写入值：防设备尚未生效的窗口
+        // 内轮询读到旧寄存器值（markCalibrationWrite 由命令属性在写 0x3EB 成功后反射调用）。
+        double calibrationValue = spanCalibConcentration != null && spanCalibConcentration.values.length > 0
+                ? spanCalibConcentration.values[0] : 0.0;
+        boolean inWriteProtection = lastWrittenCalibrationValue != null
+                && (clockSupplier.getAsLong() - lastCalibrationWriteTime) < CALIBRATION_WRITE_PROTECTION_MS;
+        if (inWriteProtection) {
+            calibrationValue = lastWrittenCalibrationValue;
+        }
         updateAttribute("calibration_concentration", calibrationValue, status);
     }
 
@@ -436,23 +450,14 @@ public class CODevice extends SmsDeviceBase {
     }
     
     /**
-     * 根据设备状态获取校准浓度数值
-     * 
-     * @param deviceStatus 设备状态
-     * @return 校准浓度数值
+     * 标记一次校准浓度写入：记录写入值与写入时刻，供写后 2s 保护期（updateCalibrationAttributes
+     * 轮询时窗口内取写入值）使用。调用时机=0x3EB 写成功之后（写已终态），由命令属性反射调用；
+     * 只记录保护时间窗，不置位在途标志（无对应清除点，置位即永久钉死校准浓度属性）。
+     * @param concentration 写入的校准浓度值
      */
-    private double getCalibrationValue(DeviceStatus deviceStatus, double spanCalibConcentrationValue) {
-        switch (deviceStatus) {
-            case ZERO_CALIBRATION:
-            case ZERO:
-            case MEASURE:
-                return 0.0;
-            case SPAN_CALIBRATION:
-            case SPAN:
-                return spanCalibConcentrationValue != 0.0 ? spanCalibConcentrationValue : 400.0;
-            default:
-                return 0.0;
-        }
+    public void markCalibrationWrite(double concentration) {
+        lastWrittenCalibrationValue = concentration;
+        lastCalibrationWriteTime = clockSupplier.getAsLong();
     }
 
     /**
