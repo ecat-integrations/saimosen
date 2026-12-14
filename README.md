@@ -15,11 +15,15 @@
 | `air.monitor.calibrator` | SMS8600V1 | CalibratorDevice | Modbus RTU | 动态气体校准仪 V1 |
 | `air.monitor.calibrator` | SMS8600V2 | SMS8600V2Device | 串口 | 动态气体校准仪 V2（非 Modbus） |
 | `air.monitor.pm` | SMS8700 | SMS8700PMDevice | Modbus RTU | 多粒径颗粒物自动监测仪  |
+| `air.monitor.pm` | SMS8700Beta | SMS8700BetaDevice | 串口 ASCII | 颗粒物自动监测仪（Beta 协议） |
 | `air.monitor.pm.qc` | SMS8220 | ParticulateZeroChecker | Modbus RTU | 颗粒物零点检查仪 |
 | `power.supply.stabilizer` | IRP0501B | SmartPowerStabilizer | Modbus RTU | 智能电力稳压器 |
 | `sample.tube` | SMS6930 | SampleTube | Modbus RTU | 采样管加热器 |
 
-四参数分析仪（SO₂/CO/NOx/O₃）、质控仪、校准仪、采样管加热器的轮询周期默认 **5 秒**（顶层键 `poll_interval_sec` 可配，范围 0.01-60 秒，支持小数）；SMS8700 颗粒物监测仪默认 **10 秒**（出厂节律，配置 `poll_interval_sec` 缺省/非法时仍按 10 秒运行）。配置表单中采集间隔字段位于**设备型号选择步**，按机型分档预填：SMS8700 预填 **10 秒**（出厂档），其余机型预填 **5 秒**（通用默认档），表单所见即运行时所得。
+四参数分析仪（SO₂/CO/NOx/O₃）、质控仪、校准仪、采样管加热器、SMS8700Beta颗粒物监测仪 的轮询周期默认 **5 秒**（顶层键 `poll_interval_sec` 可配，范围 0.01-60 秒，支持小数）；
+SMS8700 颗粒物监测仪默认 **10 秒**（出厂节律，配置 `poll_interval_sec` 缺省/非法时仍按 10 秒运行）。
+配置表单中采集间隔字段位于**设备型号选择步**，按机型分档预填：单型号类按该机型分档（如仅 SMS8700 时预填 **10 秒**）；
+`air.monitor.pm` 现含 SMS8700 / SMS8700Beta 两型号，选型前无法分档 → 预填通用默认 **5 秒**，运行时各机型 `load()` 仍按自身出厂档兜底（SMS8700 缺省/非法回退 10 秒，表单所见与运行时可解释）。
 
 > SMS8700 同时暴露 `pm10` / `pm2.5` / `pm1` / `pm4` 等浓度属性
 
@@ -391,6 +395,103 @@ Float 解码：读出高字 `Rhi`、低字 `Rlo`，按字节序 `Rhi>>8, Rhi&0xF
 
 ---
 
+## 颗粒物监测仪 Beta 协议 (SMS8700Beta / SMS8700BetaDevice)
+
+**串口 ASCII 协议**　**默认轮询：5 秒（`poll_interval_sec` 可配，0.01~60 秒）**
+
+与 SMS8700 共用设备类型 `air.monitor.pm`，通过型号区分：SMS8700Beta 走串口 ASCII，SMS8700 走 Modbus RTU。
+协议为被动应答（ECAT 为主站），每轮按序下发四类命令，命令之间内置 **300ms** 留隙（设备性能要求，盲发下一笔会应答错乱）：
+
+| 命令 | 用途 | 响应示例 |
+|------|------|----------|
+| `fpmchr$` | 实时浓度 | `PM=---,113.7ug/m3,12C0$` |
+| `fpmtwc$` | 仪器状态（29 / 26 参数） | `[220554,PM10,117.3,...,983.9$` |
+| `fpmset$` | 仪器设置（58 / 34 参数） | `fpmset=-0.367 1.00000 ...$` |
+| `fpmerr$` | 报警（9 类 + 验证码） | `PMERROR:0,0,0,0,0,0,0,0,0,BE01$` |
+
+完整响应帧以 `$\r\n` 结尾。可选顶层配置 `firmware_version`（缺省/非法按默认版本）：
+
+- 缺省 / `V251110`：仪器状态 **29** 参数、仪器设置 **58** 参数（含 S4、平均温度、平均压力与参数 35~58）；
+- `V2.1`：仪器状态 **26** 参数、仪器设置 **34** 参数（无 S4/平均温度/平均压力，无参数 35~58；兼容实际设备仅返回 31 个设置参数、无品牌/型号/版本的情形）。
+
+### 核心属性
+
+| 属性 ID | 名称 | 来源 | 单位 |
+|---------|------|------|------|
+| pm | PM 浓度（AQAttribute，主测点） | 实时浓度（实际浓度） | µg/m³ |
+| pm_standard | 标况浓度 | 实时浓度（第 1 字段） | µg/m³ |
+| pm_actual | 实际浓度 | 实时浓度（第 2 字段） | µg/m³ |
+| working_flow | 工况流量 | 仪器状态 | L/min |
+| standard_flow | 标况流量 | 仪器状态 | L/min |
+| environment_temp | 环境温度 | 仪器状态 | °C |
+| sample_gas_humidity | 样气湿度 | 仪器状态 | %RH |
+| ambient_pressure | 环境大气压 | 仪器状态 | kPa |
+| concentration_slope / concentration_intercept | 浓度斜率 / 截距 | 仪器设置 | — |
+| sampling_pipe_temp / chassis_temp / sample_gas_temp | 采样管 / 机箱 / 样气温度 | 仪器状态 | °C |
+| auto_qc_time | 自动质控仪器时间 | `fpmautok` 应答（YYYYmmddHHMMSS） | — |
+| auto_qc_mass | 自动质控 MASS 值 | `fpmup` 应答 | µg |
+| auto_qc_film_coefficient | 自动质控膜系数 | `fpmup` 应答 | — |
+
+另有 `pm_status`（运行状态，只读）、`manual_status`（手动打标）、`general_alarm` / `alarm_info`（报警）、
+`auto_qc_command`（自动质控命令）等状态属性，
+以及实时信号、电源组件、计数器、斑点剩余、流量和、设备品牌/型号/软件版本等完整状态与设置参数（详见 `SMS8700BetaDevice.createAttributes()`）。
+
+### 报警类型（9 类，响应顺序为警9→警1）
+
+| 索引 | 报警 | 索引 | 报警 |
+|------|------|------|------|
+| 0 | 流量低报警 | 5 | 走纸报警 |
+| 1 | 流量高报警 | 6 | 平台光耦失效报警 |
+| 2 | 计数高报警 | 7 | 平台电机故障报警 |
+| 3 | 计数低报警 | 8 | 流量校准错误报警 |
+| 4 | 走纸超时报警 | — | — |
+
+### 逻辑设备映射
+
+| 逻辑设备类型 | Mapping 类 | 绑定物理属性 |
+|--------------|------------|--------------|
+| LogicDevice-PM10 | `PM10DeviceMapping_SMS8700Beta` | `pm` → `pm_concentration`；`working_flow` → `current_flow`；`environment_temp` / `sample_gas_humidity` / `ambient_pressure` → 环境温湿压；`concentration_slope` / `concentration_intercept` → 斜率/截距；`sampling_pipe_temp` / `chassis_temp` / `sample_gas_temp` → 扩展温度属性 |
+| LogicDevice-PM25 | `PM25DeviceMapping_SMS8700Beta` | `pm` → `pm_concentration`，工况与环境温湿压同上；斜率/截距/命令下发不支持（`UnsupportedLogicAttribute`） |
+
+同一物理设备（`model=SMS8700Beta`）可同时挂接 PM10 与 PM2.5 逻辑设备。
+
+### 串口调试示例（9600 8N1）
+
+```
+# 读实时浓度（发送命令后等待以 $\r\n 结尾的完整响应）
+发送：fpmchr$
+收← PM=---,113.7ug/m3,12C0$
+
+# 读仪器状态
+发送：fpmtwc$
+收← [220554,PM10,117.3,...,983.9$
+
+# 读仪器设置
+发送：fpmset$
+收← fpmset=-0.367 1.00000 ...$
+
+# 读报警
+发送：fpmerr$
+收← PMERROR:0,0,0,0,0,0,0,0,0,BE01$
+```
+
+> 手工调试时连续命令之间请留 ≥300ms 间隙（集成轮询已内置）。
+
+### 自动质控（校准）命令
+
+通过物理设备的 `auto_qc_command` 命令属性下发（串口事务与周期轮询共用源锁，避免应答串帧）：
+
+| 命令 | 下发帧 | 成功应答 | 说明 |
+|------|--------|----------|------|
+| `auto_qc_start`（下发自动质控） | `fpmaut$` | `fpmautok,YYYYmmddHHMMSS,crc$`（仪器时间、CRC） | 失败应答 `fpmauterror,YYYYmmddHHMMSS,crc$`：当前状态不允许自动质控 |
+| `auto_qc_result`（获取自动质控结果） | `fpmget$` | `fpmup,%.6f,%.6f,%04d$`（MASS 值、膜系数、校验和） | 结果写入 `auto_qc_mass` / `auto_qc_film_coefficient` |
+
+- **时间窗约束**：自动质控只能按**仪器时间**在每小时 **56~59 分**下发，其他时段设备返回 `fpmauterror`；平台时钟与仪器时钟可能存在偏差，集成只做提示日志、不阻断下发，成功与否以设备应答为准。
+- **数据影响**：下位机执行自动质控期间，**下个小时的采样数据会受到影响**，请合理安排质控时间。
+- 下发成功后设备应答的仪器时间记录到 `auto_qc_time`；失败应答仅记 WARN 日志，不写成功时间。
+
+---
+
 ## 颗粒物零点检查仪 (SMS8220 / ParticulateZeroChecker)
 
 **Slave ID（示例配置）：5**　**波特率：19200**
@@ -484,14 +585,16 @@ Float 解码：读出高字 `Rhi`、低字 `Rlo`，按字节序 `Rhi>>8, Rhi&0xF
 
 1. 串口命名：Windows 为 `COMn`，Linux 为 `/dev/ttyUSBn` 或 `/dev/ttySn`。
 2. 同一 RS485 总线上各设备 **Slave ID 不可重复**；示例配置中 CO 与质控仪、校准仪、SMS8700 示例均为 Slave ID 1，需接在不同串口上。
-3. 四参数分析仪 Float 字节序为 **BADC**；质控仪/校准仪/SMS8700 为 **大端 Float**，调试时注意区分。
+3. 四参数分析仪 Float 字节序为 **BADC**；质控仪/校准仪/SMS8700 为 **大端 Float**；SMS8700Beta 为 **ASCII 文本协议**，无字节序概念，调试时注意区分。
 4. 校准相关操作请优先通过 `dispatch_command`（或 CO 的 `gas_device_command`）属性下发，避免直接写错寄存器。
 5. SMS8700 为只读从站，勿对其写寄存器；设备侧浓度更新频率为10s一次，数采侧本集成接入多粒径颗粒物的轮询周期默认也设置为10s（顶层键 `poll_interval_sec` 可配，缺省/非法时保持 10s）。协议接入的是实时数据，请与设备首页实时更新的数据做对比，因采集轮询可能数采侧看到的数据可能较设备延后。
+6. SMS8700Beta 为串口 ASCII 应答协议：四类命令之间须留 ≥300ms 间隙（集成轮询已内置，手工调试请遵守）；`firmware_version` 配错会导致状态/设置报文被判 too-short 而整轮失败，请按现场固件选择 `V251110`（缺省）或 `V2.1`。
 
 ---
 
 ## 型号接入状态
 - 新增SMS8700设备实时浓度协议已接入，已真机调试（交叉线）
+- 新增SMS8700Beta设备 ASCII 串口协议（实时浓度/仪器状态/仪器设置/报警四类命令 + 自动质控下发/结果读取）已接入，单元测试覆盖协议解析、自动质控应答与轮询段语义，现场联调待进行
 
 ## 协议声明
 

@@ -18,7 +18,7 @@ import com.ecat.integration.SaimosenIntegration.ConfigSchemas.SaimosenDeviceConf
  * <ul>
  *   <li>Configuration via ConfigFlow with ConfigEntry-based device creation.</li>
  *   <li>Supports device classes: Calibrator, QC, SmartPowerStabilizer, SampleTube,
- *       ParticulateZeroChecker, PM (SMS8700), O3, NO2, CO, SO2.</li>
+ *       ParticulateZeroChecker, PM (SMS8700 Modbus / SMS8700Beta ASCII), O3, NO2, CO, SO2.</li>
  *   <li>Lifecycle management delegated to parent class IntegrationDeviceBase.</li>
  * </ul>
  *
@@ -88,6 +88,8 @@ public class SaimosenIntegration extends IntegrationDeviceBase {
         Map<String, String> pmMap = new HashMap<>();
         pmMap.put(SMS8700PMDevice.MODEL, "SMS8700（多粒径颗粒物自动监测仪）");
         MODEL_PROTOCOL_MAP.put(SMS8700PMDevice.MODEL, Protocol.MODBUS.name());
+        pmMap.put(SMS8700BetaDevice.MODEL, "SMS8700Beta（颗粒物自动监测仪，ASCII 串口）");
+        MODEL_PROTOCOL_MAP.put(SMS8700BetaDevice.MODEL, Protocol.SERIAL.name());
         CLASS_MODEL_MAP.put("air.monitor.pm", pmMap);
         // PM 零点校验仪：SMS8220（单路）/ SMS8240（双路）
         Map<String, String> pmQcMap = new LinkedHashMap<>();
@@ -163,7 +165,12 @@ public class SaimosenIntegration extends IntegrationDeviceBase {
                     device = new SampleTube(entry);
                     break;
                 case AIR_MONITOR_PM:
-                    device = new SMS8700PMDevice(entry);
+                    // SMS8700Beta 为 ASCII 串口协议机型，与 Modbus 机型 SMS8700 共用颗粒物设备类型
+                    if (SMS8700BetaDevice.MODEL.equals(model)) {
+                        device = new SMS8700BetaDevice(entry);
+                    } else {
+                        device = new SMS8700PMDevice(entry);
+                    }
                     break;
                 case AIR_MONITOR_PM_QC:
                     // SMS8240 为独立双路机型（寄存器/端序/管路语义均与 SMS8220 不同），

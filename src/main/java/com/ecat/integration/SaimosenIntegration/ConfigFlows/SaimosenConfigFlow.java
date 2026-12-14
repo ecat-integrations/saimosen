@@ -46,7 +46,7 @@ import java.util.Map;
  * 流程步骤：user -> device_config -> device_mode_config -> [qc_config] -> protocol_select -> comm_config -> final_confirm
  * <ul>
  *   <li>device_config: 设备基本配置（类型、序列号）</li>
- *   <li>device_mode_config: 设备型号选择 + 采集间隔（按机型分档预填：SMS8700 出厂档 10s，其余机型通用默认 5s）</li>
+ *   <li>device_mode_config: 设备型号选择 + 采集间隔（单型号类按机型分档预填：SMS8700 出厂档 10s；多型号类选型前无法分档，预填通用默认 5s）</li>
  *   <li>qc_config: 质控仪专用配置（采样管长度），仅选择质控仪时出现</li>
  *   <li>protocol_select: 选择 Modbus 协议类型（RTU/TCP）</li>
  *   <li>comm_config: 根据协议类型动态显示 RTU 或 TCP 通讯配置</li>
@@ -71,6 +71,9 @@ public class SaimosenConfigFlow extends AbstractConfigFlow {
 
     /** 颗粒物零点校验仪设备类型标识（SMS8240 双路机型下有独立的流量配置步）。 */
     private static final String PM_ZERO_CHECK_CLASS = "air.monitor.pm.qc";
+
+    /** 颗粒物监测仪设备类型标识（SMS8700 / SMS8700Beta 两型号）。 */
+    private static final String PM_CLASS = "air.monitor.pm";
 
     public SaimosenConfigFlow() {
         super();
@@ -362,7 +365,7 @@ public class SaimosenConfigFlow extends AbstractConfigFlow {
             .addField(new TextConfigItem("welcome", false,
                 "欢迎使用 Saimosen 设备配置向导！\n\n本向导将帮助您配置 Saimosen 系列环境监测设备。\n"
                         + "Modbus 机型支持 RTU (RS485) 和 TCP。\n"
-                        + "四气态 V2（SMS8200V2 / SMS8300V2 / SMS8400V2 / SMS8500V2）以及 SMS8600V2 使用串口 ASCII 协议。")
+                        + "四气态 V2（SMS8200V2 / SMS8300V2 / SMS8400V2 / SMS8500V2）、SMS8600V2 以及 SMS8700Beta 使用串口 ASCII 协议。")
                 .displayName("欢迎"));
     }
 
@@ -506,9 +509,18 @@ public class SaimosenConfigFlow extends AbstractConfigFlow {
                         + "选此型号需填写仪表流量单位。")
                     .displayName("颗粒物质控型号说明"));
         }
+        if (PM_CLASS.equals(deviceClass)) {
+            schema.addField(new TextConfigItem("pm_model_tip", false,
+                    "型号说明：\n"
+                        + "· SMS8700：Modbus RTU 协议，一次读取保持寄存器 0~27，设备为只读从站。\n"
+                        + "· SMS8700Beta：ASCII 串口协议（fpmchr$ / fpmtwc$ / fpmset$ / fpmerr$），"
+                        + "下一步直接填写串口参数。")
+                    .displayName("颗粒物型号说明"));
+        }
         // 采集间隔按机型分档预填（字段自 device_config 步挪入本步）：渲染本步时 class 已知，
-        // 单型号类型号唯一确定（如 air.monitor.pm → SMS8700，出厂档 10s），按该机型分档预填；
-        // 多型号类用户尚未选型，但全部候选机型均为 base 缺省档（5s），预填通用默认值。
+        // 单型号类型号唯一确定（按该机型分档预填）；多型号类（如 air.monitor.pm 含
+        // SMS8700/SMS8700Beta）选型前无法确定档位，预填通用默认 5s，运行时各机型 load()
+        // 仍按自身出厂档兜底（SMS8700 缺省/非法回退 10s）。
         // 分档取值经 SmsDeviceBase.defaultPollIntervalSec 单源（与 SMS8700PMDevice.load() 回退档同源）。
         Map<String, String> modelOptions = getDeviceModeOptions(deviceClass);
         String determinedModel = modelOptions.size() == 1
@@ -654,6 +666,7 @@ public class SaimosenConfigFlow extends AbstractConfigFlow {
         displayData.remove("qc_model_tip");
         displayData.remove("gas_model_tip");
         displayData.remove("pm_qc_model_tip");
+        displayData.remove("pm_model_tip");
         displayData.remove("flow_unit_tip");
 
         return new ConfigSchema()

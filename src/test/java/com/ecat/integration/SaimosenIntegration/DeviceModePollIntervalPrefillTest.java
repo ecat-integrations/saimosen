@@ -3,6 +3,7 @@ package com.ecat.integration.SaimosenIntegration;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -20,13 +21,13 @@ import com.ecat.integration.SaimosenIntegration.ConfigFlows.SaimosenConfigFlow;
  * 采集间隔（poll_interval_sec）表单字段位置与分档预填契约：
  * <ol>
  *   <li>字段位于 device_mode_config 步（选完机型分档可见），device_config 步不再出现——
- *       首步渲染时 model 未知无法分档，字段留在首步只能统一预填 5，与 SMS8700 出厂 10s 档冲突；</li>
- *   <li>分档预填：SMS8700（air.monitor.pm 类下唯一型号）→ 出厂档 10；多型号气态类
- *       （如 air.monitor.co）全部机型均为 base 缺省档 → 通用默认 5；</li>
+ *       首步渲染时 model 未知无法分档；</li>
+ *   <li>分档预填：单型号类按机型分档（如仅 SMS8700 时预填出厂档 10）；多型号类
+ *       （air.monitor.pm 现含 SMS8700 / SMS8700Beta）选型前无法分档 → 预填通用默认 5；</li>
  *   <li>分档取值单一源：表单预填、SMS8700PMDevice.load() 出厂档回退共用
  *       SmsDeviceBase.defaultPollIntervalSec(model)，全仓不出现第二份 10/5 字面量；</li>
  *   <li>表单所见=运行时所得：device_mode_config 提交后 poll_interval_sec 落 entryData 顶层键
- *       （SMS8700PMDevice.load 的运行时读端不变）。</li>
+ *       （SMS8700PMDevice.load 的运行时读端不变；SMS8700Beta 走 base 缺省档 5s）。</li>
  * </ol>
  * 驱动方式：真实 handleStep 走向导步序，断言 SHOW_FORM 结果携带的 schema（与前端渲染同源）；
  * 确定性同步：纯内存断言，无异步等待。
@@ -72,12 +73,31 @@ public class DeviceModePollIntervalPrefillTest {
     }
 
     @Test
-    public void deviceModeStep_sms8700PrefillsFactoryTenSeconds() {
+    public void deviceModeStep_pmClassWithTwoModelsPrefillsGenericFiveSeconds() {
         ConfigFlowResult result = driveToDeviceModeConfig("air.monitor.pm");
         NumericConfigItem poll = pollField(result.getSchema());
         assertNotNull("device_mode_config 步必须包含采集间隔字段", poll);
-        assertEquals("SMS8700 预填出厂档 10 秒",
-                Double.valueOf(SMS8700PMDevice.FACTORY_POLL_INTERVAL_SEC), poll.getDefaultValue());
+        assertEquals("air.monitor.pm 含 SMS8700 / SMS8700Beta 两型号，选型前无法分档，预填通用默认 5 秒",
+                Double.valueOf(SmsDeviceBase.DEFAULT_POLL_INTERVAL_SEC), poll.getDefaultValue());
+    }
+
+    @Test
+    public void deviceModeStep_pmClassOffersBothModels() {
+        ConfigFlowResult result = driveToDeviceModeConfig("air.monitor.pm");
+        com.ecat.core.ConfigFlow.ConfigItem.EnumConfigItem model =
+                (com.ecat.core.ConfigFlow.ConfigItem.EnumConfigItem) findField(result.getSchema(), "model");
+        assertNotNull(model);
+        assertTrue("颗粒物型号选项须包含 SMS8700", model.getValidValues().contains("SMS8700"));
+        assertTrue("颗粒物型号选项须包含 SMS8700Beta", model.getValidValues().contains("SMS8700Beta"));
+    }
+
+    private static com.ecat.core.ConfigFlow.ConfigItem.AbstractConfigItem<?> findField(ConfigSchema schema, String key) {
+        for (com.ecat.core.ConfigFlow.ConfigItem.AbstractConfigItem<?> field : schema.getFields()) {
+            if (key.equals(field.getKey())) {
+                return field;
+            }
+        }
+        return null;
     }
 
     @Test

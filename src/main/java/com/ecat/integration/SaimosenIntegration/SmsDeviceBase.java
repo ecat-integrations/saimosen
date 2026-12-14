@@ -122,10 +122,11 @@ public abstract class SmsDeviceBase extends DeviceBase {
     }
 
     /**
-     * 按机型分档的预填档（秒）：SMS8700 出厂档 10s，其余机型 base 缺省档 5s。
+     * 按机型分档的预填档（秒）：SMS8700 出厂档 10s，其余机型（含 SMS8700Beta）base 缺省档 5s。
      * <p>device_mode_config 表单预填与 SMS8700PMDevice.load() 缺省/非法回退共用此分档，
-     * 全仓 10/5 分档只此一份；model 传 null（渲染期多型号类机型未定）按缺省档处理。
-     * 传 null 走缺省档是既有事实的直读：SMS8700 是全仓唯一 10s 档机型，多型号类不含它。
+     * 全仓 10/5 分档只此一份；model 传 null（渲染期多型号类机型未定）按缺省档处理——
+     * air.monitor.pm 含 SMS8700 / SMS8700Beta 两型号，选型前无法确定 10s 档，预填通用 5s；
+     * SMS8700 运行时缺省/非法仍由本方法按其型号回退出厂 10s。
      */
     public static int defaultPollIntervalSec(String model) {
         return SMS8700PMDevice.MODEL.equals(model)
