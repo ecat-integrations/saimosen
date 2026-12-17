@@ -3,8 +3,14 @@ package com.ecat.integration.SaimosenIntegration;
 import java.util.Map;
 import java.util.HashMap;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 
 import com.ecat.core.ConfigEntry.ConfigEntry;
 import com.ecat.core.Device.DeviceStatus;
@@ -34,16 +40,19 @@ import com.ecat.integration.SerialIntegration.SendReadStrategy.ByteResponseHandl
 /**
  * SMS8700Beta 颗粒物（PM10、PM2.5、PM1.0）自动监测仪，ASCII 串口协议。
  * <p>
- * 周期轮询四类命令：实时浓度（{@code fpmchr$}）、仪器状态（{@code fpmtwc$}）、
- * 仪器设置（{@code fpmset$}）、仪器报警（{@code fpmerr$}），完整响应帧以 {@code $\r\n} 结尾。
+ * 周期轮询六类命令：实时浓度（{@code fpmchr$}）、仪器状态（{@code fpmtwc$}）、
+ * 仪器设置（{@code fpmset$}）、仪器报警（{@code fpmerr$}）、仪器时间（{@code fpmdate$}）、
+ * 自动质控结果（{@code fpmget$}），完整响应帧以 {@code $\r\n} 结尾。
  * </p>
  * <p>
  * 另支持按需下发的自动质控命令：{@code fpmaut$}（下发自动质控，仅允许在仪器时间每小时
- * 56~59 分）、{@code fpmget$}（获取自动质控结果），见 {@link SMS8700BetaAutoQCCommandAttribute}。
+ * 56~59 分），见 {@link SMS8700BetaAutoQCCommandAttribute}。仪器时间与自动质控结果
+ * 走周期轮询（数采侧实时可见 {@code auto_qc_time} 与最近一次质控系数）。
  * </p>
  * <p>
  * 支持多固件版本：通过设备配置 firmware_version 指定，未配置时使用默认版本 V251110。
  * 版本与参数：V251110 为 29 状态/58 设置；V2.1 为 26 状态/34 设置。
+ * 版本仅决定最少段数门槛，扩展参数按实际返回段数解析（版本配置偏差不丢已返回参数）。
  * </p>
  *
  * @author coffee
@@ -54,7 +63,7 @@ public class SMS8700BetaDevice extends SerialDeviceBase {
     /** 本机型型号标识，与 SaimosenIntegration CLASS_MODEL_MAP / MODEL_PROTOCOL_MAP 注册项同值。 */
     public static final String MODEL = "SMS8700Beta";
 
-    /** 协议版本：由设备配置 firmware_version 指定，未配置则用默认版本 */
+    /** 协议版本：由设备配置 firmware_version 指定，未配置则用默认版本（决定最少段数；扩展参数按实际段数解析） */
     public enum ProtocolVersion {
         /** 默认版本：仪器状态 29 参数，仪器设置 58 参数 */
         V251110(29, 58),
@@ -82,16 +91,6 @@ public class SMS8700BetaDevice extends SerialDeviceBase {
             return 2 + statusParamCount;
         }
 
-        /** 是否解析状态扩展三项：S4、平均温度、平均压力 */
-        public boolean hasExtendedStatus() {
-            return statusParamCount == 29;
-        }
-
-        /** 是否解析设置参数 35~58 */
-        public boolean hasExtendedSettings() {
-            return settingsParamCount == 58;
-        }
-
         /** 从配置字符串解析，支持 "V251110"、"V2.1" 等；未知或空则返回默认版本 */
         public static ProtocolVersion fromConfig(String value) {
             if (value == null || value.trim().isEmpty()) {
@@ -113,6 +112,15 @@ public class SMS8700BetaDevice extends SerialDeviceBase {
     private static final String STATUS_CMD = "fpmtwc$";
     private static final String SETTINGS_CMD = "fpmset$";
     private static final String ALARM_CMD = "fpmerr$";
+    private static final String INSTRUMENT_TIME_CMD = "fpmdate$";
+    private static final String AUTO_QC_RESULT_CMD = "fpmget$";
+    private static final String INSTRUMENT_TIME_PREFIX = "fpmdate:";
+    private static final String AUTO_QC_RESULT_PREFIX = "fpmup,";
+    /** 仪器时间协议格式（应答）与展示格式（auto_qc_time）。 */
+    private static final DateTimeFormatter INSTRUMENT_TIME_PROTOCOL_FORMAT =
+            DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
+    private static final DateTimeFormatter INSTRUMENT_TIME_DISPLAY_FORMAT =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     /**
      * 命令间留隙（毫秒）：设备性能要求——连续读命令之间须留隙，盲发下一笔会应答错乱。
      * 作为 roundChain 段间 gap 注入 start()，留隙落在源锁临界区之外（不占持锁时长）。
@@ -189,9 +197,9 @@ public class SMS8700BetaDevice extends SerialDeviceBase {
     @Override
     public void start() {
         // 周期轮询（pollIntervalMs，生产默认 5s）：调度注册/源锁/锁忙跳过/异常韧性/统一日志全部由
-        // SerialPolling SDK 托管。四命令各自独立源锁事务：命令间 300ms 留隙在源锁临界区之外，
+        // SerialPolling SDK 托管。六命令各自独立源锁事务：命令间 300ms 留隙在源锁临界区之外，
         // 不占持锁时长，写者可在留隙窗内取锁（与写者 FIFO 同队）。
-        // 单段解析拒绝只记 WARN，不阻断后续命令（四段照发）；轮结局 = 命令结果聚合
+        // 单段解析拒绝只记 WARN，不阻断后续命令（六段照发）；轮结局 = 命令结果聚合
         // （经 roundCommandOutcome，见字段注释），轮失败的可见性由解析拒绝 WARN（too-short 首报）
         // + SDK 断连状态转移行（首败 WARN/恢复 INFO 去重）承载；段体异常中止后续段。
         SerialPolling.on(this, serialSource)
@@ -203,6 +211,10 @@ public class SMS8700BetaDevice extends SerialDeviceBase {
                 .held(this::readSettingsData)
                 .gap(COMMAND_GAP_MS)
                 .held(this::readAlarmData)
+                .gap(COMMAND_GAP_MS)
+                .held(this::readInstrumentTime)
+                .gap(COMMAND_GAP_MS)
+                .held(this::readAutoQcResult)
                 .end()
                 .every(pollIntervalMs, TimeUnit.MILLISECONDS)
                 .start();
@@ -352,39 +364,54 @@ public class SMS8700BetaDevice extends SerialDeviceBase {
         setAttribute(new BinaryAttribute("general_alarm", AttributeClass.GENERAL_ALARM, false));
         setAttribute(new TextAttribute("alarm_info", AttributeClass.TEXT, null, null, false));
 
-        // 自动质控：命令属性（fpmaut$ 下发 / fpmget$ 取结果）+ 应答数据属性
+        // 自动质控：下发命令属性（fpmaut$）+ 轮询应答数据属性（fpmdate/fpmget 由周期轮询更新）
         setAttribute(new SMS8700BetaAutoQCCommandAttribute("auto_qc_command",
-                AttributeClass.DISPATCH_COMMAND, serialSource, this));
+                AttributeClass.DISPATCH_COMMAND, serialSource));
         setAttribute(new TextAttribute("auto_qc_time", AttributeClass.TEXT, null, null, false));
         setAttribute(new NumericAttribute("auto_qc_mass", AttributeClass.PM10,
-                WeightUnit.UG, WeightUnit.UG, 6, true, false));
+                WeightUnit.UG, WeightUnit.UG, 1, true, false));
+        setAttribute(new NumericAttribute("auto_qc_orig_film_coefficient", AttributeClass.VALUE,
+                null, null, 4, true, false));
         setAttribute(new NumericAttribute("auto_qc_film_coefficient", AttributeClass.VALUE,
-                null, null, 6, true, false));
+                null, null, 4, true, false));
+        setAttribute(new NumericAttribute("auto_qc_calibration_error", AttributeClass.VALUE,
+                null, null, 2, true, false));
     }
 
     /**
-     * 自动质控下发成功：记录设备应答的仪器时间（YYYYmmddHHMMSS）。
-     * 失败应答（fpmauterror）只记日志、不更新时间，避免把未执行的时间窗误导为成功。
+     * 仪器时间应答（fpmdate，轮询）：协议 YYYYmmddHHMMSS → auto_qc_time 展示为 yyyy-MM-dd HH:mm:ss。
      */
-    void updateAutoQcInstrumentTime(String instrumentTime) {
+    private void updateAutoQcInstrumentTime(String instrumentTime) {
         AttributeBase<?> attr = getAttrs().get("auto_qc_time");
         if (attr instanceof TextAttribute) {
-            ((TextAttribute) attr).updateValue(instrumentTime, AttributeStatus.NORMAL);
+            ((TextAttribute) attr).updateValue(formatInstrumentTime(instrumentTime), AttributeStatus.NORMAL);
         }
         publicAttrsState();
     }
 
-    /** 自动质控结果：更新自动校准 MASS 值与自动校准膜系数。 */
-    void updateAutoQcResult(double mass, double filmCoefficient) {
-        AttributeBase<?> massAttr = getAttrs().get("auto_qc_mass");
-        if (massAttr instanceof NumericAttribute) {
-            ((NumericAttribute) massAttr).updateValue(mass, AttributeStatus.NORMAL);
+    private static String formatInstrumentTime(String instrumentTime) {
+        try {
+            return LocalDateTime.parse(instrumentTime, INSTRUMENT_TIME_PROTOCOL_FORMAT)
+                    .format(INSTRUMENT_TIME_DISPLAY_FORMAT);
+        } catch (DateTimeParseException e) {
+            return instrumentTime;
         }
-        AttributeBase<?> coefficientAttr = getAttrs().get("auto_qc_film_coefficient");
-        if (coefficientAttr instanceof NumericAttribute) {
-            ((NumericAttribute) coefficientAttr).updateValue(filmCoefficient, AttributeStatus.NORMAL);
-        }
+    }
+
+    /** 自动质控结果：更新 MASS 计算值、原/新 Mass 系数与校准误差。 */
+    private void updateAutoQcResult(double mass, double originalCoefficient, double newCoefficient, double calibrationError) {
+        updateAutoQcNumericAttribute("auto_qc_mass", mass);
+        updateAutoQcNumericAttribute("auto_qc_orig_film_coefficient", originalCoefficient);
+        updateAutoQcNumericAttribute("auto_qc_film_coefficient", newCoefficient);
+        updateAutoQcNumericAttribute("auto_qc_calibration_error", calibrationError);
         publicAttrsState();
+    }
+
+    private void updateAutoQcNumericAttribute(String attrId, double value) {
+        AttributeBase<?> attr = getAttrs().get(attrId);
+        if (attr instanceof NumericAttribute) {
+            ((NumericAttribute) attr).updateValue(value, AttributeStatus.NORMAL);
+        }
     }
 
     /**
@@ -416,10 +443,28 @@ public class SMS8700BetaDevice extends SerialDeviceBase {
     }
 
     /**
-     * 段四（报警读，独立源锁事务）：fpmerr$ 问询。末段——轮结局=全命令结局聚合。
+     * 段四（报警读，独立源锁事务）：fpmerr$ 问询。结局并入聚合，段体恒回 true（无 false 门）。
      */
     CompletableFuture<Boolean> readAlarmData(SerialSource source) {
-        return sendCommand(ALARM_CMD.getBytes()).thenApply(ok -> roundCommandOutcome && ok);
+        return sendCommand(ALARM_CMD.getBytes()).thenApply(ok -> {
+            roundCommandOutcome &= ok;
+            return true;
+        });
+    }
+
+    /** 段五（仪器时间读，独立源锁事务）：fpmdate$ 问询。结局并入聚合，段体恒回 true（无 false 门）。 */
+    CompletableFuture<Boolean> readInstrumentTime(SerialSource source) {
+        return sendCommand(INSTRUMENT_TIME_CMD.getBytes()).thenApply(ok -> {
+            roundCommandOutcome &= ok;
+            return true;
+        });
+    }
+
+    /**
+     * 段六（自动质控结果读，独立源锁事务）：fpmget$ 问询。末段——轮结局=全命令结局聚合。
+     */
+    CompletableFuture<Boolean> readAutoQcResult(SerialSource source) {
+        return sendCommand(AUTO_QC_RESULT_CMD.getBytes()).thenApply(ok -> roundCommandOutcome && ok);
     }
 
     private CompletableFuture<Boolean> sendCommand(byte[] cmd) {
@@ -451,14 +496,55 @@ public class SMS8700BetaDevice extends SerialDeviceBase {
                 // 处理报警响应（PMERROR:警9,警8,...,警1$）
                 parseAlarmResponse(result);
                 return true;
+            } else if (sentCmd.equals(INSTRUMENT_TIME_CMD)) {
+                // 处理仪器时间响应（fpmdate:YYYYmmddHHMMSS,crc$）
+                return parseInstrumentTimeResponse(result);
+            } else if (sentCmd.equals(AUTO_QC_RESULT_CMD)) {
+                // 处理自动质控结果响应（fpmup,S,MASS计算值,原Mass系数,新Mass系数,校准误差,crc$）
+                return parseAutoQcResultResponse(result);
             }
         }
         log.warn("Unprocessed response: " + result);
         return false;
     }
 
+    /**
+     * 浓度字段：数值 + 可选单位。单位按 μg/m³ / mg/m³ 归一（容忍 µ/μ、大小写、上标 ³ 与空白），
+     * 无单位按 μg/m³ 处理；mg/m³ 换算 ×1000。其它单位拒绝并 WARN（带原始帧，避免静默丢数）。
+     */
+    private static final Pattern CONCENTRATION_FIELD_PATTERN =
+            Pattern.compile("^(-?\\d+(?:\\.\\d+)?)\\s*([^\\s]*)$");
+
+    /**
+     * 解析单个浓度字段：'---'（含 '---ug/m3' 占位形态）/空 = 无效占位返回 null；
+     * 无法识别数值/单位时 WARN 并返回 null。
+     */
+    private Double parseConcentrationField(String field, String rawFrame) {
+        String trimmed = field.trim();
+        if (trimmed.isEmpty() || trimmed.startsWith("---")) {
+            return null;
+        }
+        Matcher matcher = CONCENTRATION_FIELD_PATTERN.matcher(trimmed);
+        if (!matcher.matches()) {
+            log.warn("Unrecognized concentration field '" + trimmed + "' in frame: " + rawFrame);
+            return null;
+        }
+        double value = Double.parseDouble(matcher.group(1));
+        String unit = matcher.group(2).toLowerCase(Locale.ROOT)
+                .replace('µ', 'u').replace('μ', 'u').replace('³', '3');
+        if (unit.isEmpty() || "ug/m3".equals(unit)) {
+            return value;
+        }
+        if ("mg/m3".equals(unit)) {
+            return value * 1000.0;
+        }
+        log.warn("Unsupported concentration unit '" + matcher.group(2) + "' in frame: " + rawFrame);
+        return null;
+    }
+
     private void updatePMAttribute(String valueStr) {
         try {
+            log.debug("PM frame: " + valueStr);
             // 使用基类方法确定最终状态（优先级：手动状态 > 报警状态 > 数据前缀状态）
             AttributeStatus status = determineDataStatus(valueStr, "manual_status", "general_alarm");
 
@@ -475,40 +561,34 @@ public class SMS8700BetaDevice extends SerialDeviceBase {
             String pmData = numericPart.replaceFirst("[*%!#]?PM=", "").replace("$", "");
             String[] pmParts = pmData.split(",");
 
-            if (pmParts.length >= 2) {
-                // 更新标况浓度
-                try {
-                    String standardConcentration = pmParts[0].trim();
-                    if (!"---".equals(standardConcentration)) {
-                        double standardValue = Double.parseDouble(standardConcentration);
-                        updateAttribute("pm_standard", AttributeType.NUMERIC, standardValue, status);
-                    }
-                } catch (Exception e) {
-                    log.warn("Failed to parse standard concentration: " + pmParts[0]);
+            if (pmParts.length < 2) {
+                log.warn("PM frame fields too few (need standard,actual): " + valueStr);
+                publicAttrsState();
+                return;
+            }
+
+            // 更新标况浓度（协议无单位，容忍带单位形态）
+            Double standardValue = parseConcentrationField(pmParts[0], valueStr);
+            if (standardValue != null) {
+                updateAttribute("pm_standard", AttributeType.NUMERIC, standardValue, status);
+            }
+
+            // 更新实际浓度：ADM 实时浓度（pm）与 pm_actual 均由该字段驱动
+            Double actualValue = parseConcentrationField(pmParts[1], valueStr);
+            if (actualValue != null) {
+                updateAttribute("pm_actual", AttributeType.NUMERIC, String.valueOf(actualValue), status);
+
+                // 更新主要AQI属性
+                AQAttribute pmAttr = (AQAttribute) getAttrs().get("pm");
+                if (pmAttr != null) {
+                    pmAttr.updateValue(actualValue, status);
                 }
 
-                // 更新实际浓度
-                try {
-                    String actualConcentration = pmParts[1].trim();
-                    if (actualConcentration.contains("ug/m3")) {
-                        double actualValue = Double.parseDouble(actualConcentration.split("ug/m3")[0]);
-                        updateAttribute("pm_actual", AttributeType.NUMERIC, String.valueOf(actualValue), status);
-
-                        // 更新主要AQI属性
-                        AQAttribute pmAttr = (AQAttribute) getAttrs().get("pm");
-                        if (pmAttr != null) {
-                            pmAttr.updateValue(actualValue, status);
-                        }
-
-                        // 更新pm_status只读属性（显示最终状态）
-                        AttributeBase<?> pmStatusAttr = getAttrs().get("pm_status");
-                        if (pmStatusAttr != null && pmStatusAttr instanceof StringSelectAttribute) {
-                            StringSelectAttribute statusAttr = (StringSelectAttribute) pmStatusAttr;
-                            statusAttr.updateValue(status.getName());
-                        }
-                    }
-                } catch (Exception e) {
-                    log.warn("Failed to parse actual concentration: " + pmParts[1]);
+                // 更新pm_status只读属性（显示最终状态）
+                AttributeBase<?> pmStatusAttr = getAttrs().get("pm_status");
+                if (pmStatusAttr != null && pmStatusAttr instanceof StringSelectAttribute) {
+                    StringSelectAttribute statusAttr = (StringSelectAttribute) pmStatusAttr;
+                    statusAttr.updateValue(status.getName());
                 }
             }
 
@@ -519,7 +599,8 @@ public class SMS8700BetaDevice extends SerialDeviceBase {
     }
 
     /**
-     * 仪器状态解析：按当前协议版本解析，版本决定参数个数（26 或 29）。
+     * 仪器状态解析：firmware_version 决定最少段数（V2.1=28 / 默认=31）；
+     * 扩展三项（S4、平均温度、平均压力）按实际返回段数（≥31）解析。
      * V2.1 格式：[设备编号],[颗粒物类型],[状态1]...[状态26]$，无外层方括号时直接按逗号拆分。
      *
      * @return true = 解析并更新属性；false = 响应不可用（too-short 拒绝，保留 WARN 首报信号，
@@ -563,7 +644,9 @@ public class SMS8700BetaDevice extends SerialDeviceBase {
             updateAttribute("error_code", AttributeType.TEXT, statusParts[22], status);
             updateAttribute("flow_total", AttributeType.NUMERIC, statusParts[27], status);
 
-            if (protocolVersion.hasExtendedStatus()) {
+            // 扩展状态（S4、平均温度、平均压力）按实际返回段数解析：不依赖 firmware_version 配置，
+            // 版本误配不丢已返回的参数（V1.2 实况 36 段：2+29 状态+3 扩展+空字段等）
+            if (statusParts.length >= 31) {
                 updateAttribute("s4_parameter", AttributeType.NUMERIC, statusParts[28], status);
                 updateAttribute("average_temp", AttributeType.NUMERIC, statusParts[29], status);
                 updateAttribute("average_pressure", AttributeType.NUMERIC, statusParts[30], status);
@@ -578,8 +661,9 @@ public class SMS8700BetaDevice extends SerialDeviceBase {
     }
 
     /**
-     * 仪器设置解析：按当前协议版本解析，版本决定参数个数（34 或 58）。
-     * V2.1 实际设备可能返回 31 个参数（无品牌/型号/版本），需兼容解析。
+     * 仪器设置解析：firmware_version 决定最少段数（V2.1=31 / 默认=58）；
+     * 品牌/型号/版本（≥34 段）与扩展参数 35~50（≥50 段）按实际返回段数解析，
+     * 版本配置偏差不影响已返回参数的展示。V2.1 实际设备可能返回 31 个参数（无品牌/型号/版本）。
      *
      * @return true = 解析并更新属性；false = 响应不可用（too-short 拒绝，语义同 {@link #parseStatusResponse}）
      */
@@ -633,7 +717,9 @@ public class SMS8700BetaDevice extends SerialDeviceBase {
                 updateAttribute("software_version", AttributeType.TEXT, settingsParts[33], status);
             }
 
-            if (protocolVersion.hasExtendedSettings()) {
+            // 扩展设置参数 35~50（索引 34~49）按实际返回段数解析：不依赖 firmware_version 配置，
+            // 版本误配不丢已返回的参数（V1.2 实况 58 参数 + CRC = 59 段；V2.1 31 参数时自然跳过）
+            if (settingsParts.length >= 50) {
                 updateAttribute("zero_point", AttributeType.TEXT, settingsParts[34], status);
                 updateAttribute("sampling_spot_selection", AttributeType.TEXT, settingsParts[35], status);
                 updateAttribute("low_concentration_threshold", AttributeType.NUMERIC, settingsParts[36], status);
@@ -725,6 +811,75 @@ public class SMS8700BetaDevice extends SerialDeviceBase {
             }
         } catch (Exception e) {
             log.error("Error parsing alarm response: " + result, e);
+        }
+    }
+
+    /**
+     * 仪器时间解析（轮询）：fpmdate:YYYYmmddHHMMSS,crc$ → auto_qc_time（展示 yyyy-MM-dd HH:mm:ss）。
+     *
+     * @return true = 解析并更新；false = 响应不可用（格式/时间字段非法）
+     */
+    private boolean parseInstrumentTimeResponse(String result) {
+        String payload = result.endsWith("$") ? result.substring(0, result.length() - 1) : result;
+        if (!payload.startsWith(INSTRUMENT_TIME_PREFIX)) {
+            log.warn("SMS8700Beta 仪器时间应答格式错误: " + result);
+            return false;
+        }
+        String instrumentTime = payload.substring(INSTRUMENT_TIME_PREFIX.length()).split(",")[0].trim();
+        if (!instrumentTime.matches("\\d{14}")) {
+            log.warn("SMS8700Beta 仪器时间应答时间字段非法（须 YYYYmmddHHMMSS）: " + result);
+            return false;
+        }
+        updateAutoQcInstrumentTime(instrumentTime);
+        return true;
+    }
+
+    /**
+     * 自动质控结果解析（轮询）：fpmup,S,MASS计算值,原Mass系数,新Mass系数,校准误差,crc$。
+     * S=0（未执行过质控）/ S=1（质控进行中）属合法状态：无结果、保留上次值，不判失败；
+     * S=2 解析四项数值更新属性。轮询日志走 debug，避免每 5s 刷屏。
+     *
+     * @return true = 应答合法（含无结果的 S=0/1）；false = 格式/状态/数值非法
+     */
+    private boolean parseAutoQcResultResponse(String result) {
+        String payload = result.endsWith("$") ? result.substring(0, result.length() - 1) : result;
+        if (!payload.startsWith(AUTO_QC_RESULT_PREFIX)) {
+            log.warn("SMS8700Beta 自动质控结果应答格式错误: " + result);
+            return false;
+        }
+        String[] parts = payload.substring(AUTO_QC_RESULT_PREFIX.length()).split(",");
+        int qcState;
+        try {
+            qcState = Integer.parseInt(parts[0].trim());
+        } catch (NumberFormatException e) {
+            log.warn("SMS8700Beta 自动质控结果应答质控状态非法: " + result);
+            return false;
+        }
+        if (qcState == 0 || qcState == 1) {
+            log.debug("SMS8700Beta 自动质控结果：S={}（{}），无结果，保留上次值",
+                    qcState, qcState == 0 ? "未执行过质控" : "质控进行中");
+            return true;
+        }
+        if (qcState != 2) {
+            log.warn("SMS8700Beta 自动质控结果应答未知质控状态 S=" + qcState + ": " + result);
+            return false;
+        }
+        if (parts.length < 5) {
+            log.warn("SMS8700Beta 自动质控结果应答字段不足: " + result);
+            return false;
+        }
+        try {
+            double mass = Double.parseDouble(parts[1].trim());
+            double originalCoefficient = Double.parseDouble(parts[2].trim());
+            double newCoefficient = Double.parseDouble(parts[3].trim());
+            double calibrationError = Double.parseDouble(parts[4].trim());
+            updateAutoQcResult(mass, originalCoefficient, newCoefficient, calibrationError);
+            log.debug("SMS8700Beta 自动质控结果: MASS={}, 原Mass系数={}, 新Mass系数={}, 校准误差={}",
+                    mass, originalCoefficient, newCoefficient, calibrationError);
+            return true;
+        } catch (NumberFormatException e) {
+            log.warn("SMS8700Beta 自动质控结果数值解析失败: " + result);
+            return false;
         }
     }
 

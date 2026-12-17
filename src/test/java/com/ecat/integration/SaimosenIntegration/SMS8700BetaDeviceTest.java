@@ -418,6 +418,59 @@ public class SMS8700BetaDeviceTest {
         assertEquals(113.7, ((Number) pmAttr.getState().getValue()).doubleValue(), 0.01);
     }
 
+    /**
+     * 真实帧单位变体：大小写不敏感（UG/M3 等）均按 μg/m³ 解析；真实浓度须驱动 pm（ADM 实时浓度）。
+     * （µ/μ/³ 的 Unicode 归一在设备侧完成，测试帧用 ASCII 变体避免 JVM 字节解码差异。）
+     */
+    @Test
+    public void testProcessResponse_RealDataToleratesUnitVariants() throws Exception {
+        initDevice();
+
+        setupContextReceiveBuffer(context, "PM=35.6UG/M3,35.7Ug/M3,12C0$\r\n");
+        when(context.getNewValue()).thenReturn("fpmchr$".getBytes());
+
+        Boolean result = (Boolean) invokePrivateMethod(device, "processResponse", context);
+
+        assertTrue(result);
+        NumericAttribute standardAttr = (NumericAttribute) device.getAttrs().get("pm_standard");
+        assertNotNull(standardAttr.getState());
+        assertEquals(35.6, ((Number) standardAttr.getState().getValue()).doubleValue(), 0.01);
+        AQAttribute pmAttr = (AQAttribute) device.getAttrs().get("pm");
+        assertNotNull(pmAttr.getState());
+        assertEquals(35.7, ((Number) pmAttr.getState().getValue()).doubleValue(), 0.01);
+    }
+
+    /** mg/m3 单位按 ×1000 换算为 μg/m³，避免单位变体导致静默丢数。 */
+    @Test
+    public void testProcessResponse_RealDataConvertsMgUnit() throws Exception {
+        initDevice();
+
+        setupContextReceiveBuffer(context, "PM=---,0.1137mg/m3,12C0$\r\n");
+        when(context.getNewValue()).thenReturn("fpmchr$".getBytes());
+
+        Boolean result = (Boolean) invokePrivateMethod(device, "processResponse", context);
+
+        assertTrue(result);
+        AQAttribute pmAttr = (AQAttribute) device.getAttrs().get("pm");
+        assertNotNull(pmAttr.getState());
+        assertEquals(113.7, ((Number) pmAttr.getState().getValue()).doubleValue(), 0.0001);
+    }
+
+    /** 帧形态合法但浓度字段不可用：记 WARN、不更新属性、轮询不判失败。 */
+    @Test
+    public void testProcessResponse_RealDataUnparseableValueSkipsUpdate() throws Exception {
+        initDevice();
+
+        setupContextReceiveBuffer(context, "PM=abc,xyz,12C0$\r\n");
+        when(context.getNewValue()).thenReturn("fpmchr$".getBytes());
+
+        Boolean result = (Boolean) invokePrivateMethod(device, "processResponse", context);
+
+        assertTrue("帧形态合法（PM=...$）仍应判轮询成功，仅值不可用", result);
+        assertNull("不可解析的标况浓度不得更新", device.getAttrs().get("pm_standard").getState());
+        assertNull("不可解析的实际浓度不得更新 pm", device.getAttrs().get("pm").getState());
+    }
+
     @Test
     public void testProcessResponse_HandlesStatusData() throws Exception {
         initDevice();
@@ -457,6 +510,72 @@ public class SMS8700BetaDeviceTest {
         assertEquals("SMS8700Beta", deviceModelAttr.getValue());
     }
 
+    /**
+     * 现场 V1.2 固件设置帧（串口调试抓包，58 参数 + CRC）：默认配置须完整解析，
+     * 包括 35 号起的扩展参数与品牌/型号/版本。
+     */
+    @Test
+    public void testProcessResponse_SettingsData_V1_2_FieldFrame() throws Exception {
+        initDevice();
+
+        setupContextReceiveBuffer(context, "fpmset=0.0 1.0 0.0 1.0 ----- 0.0 ----- 45.0 0.0 1.0 ----- 0.0 1.0 40.0 1.0 10 0 240 16.5 16.7 1132 "
+                + "----- 45.0 0.0 0.3 ----- ----- ----- ----- 1.0 0.0 SMS 8700 V1.2 0.0 0 10 6382 20 12 14 1 1 0 1 1 PM10 1 0 0 "
+                + "----- ----- ----- ----- ----- ----- ----- ----- 56257$\r\n");
+        when(context.getNewValue()).thenReturn("fpmset$".getBytes());
+
+        Boolean result = (Boolean) invokePrivateMethod(device, "processResponse", context);
+
+        assertTrue("V1.2 58 参数帧须解析成功", result);
+        assertEquals(16.7, ((Number) ((NumericAttribute) device.getAttrs().get("flow_setting")).getState().getValue()).doubleValue(), 0.01);
+        assertEquals(45.0, ((Number) ((NumericAttribute) device.getAttrs().get("sampling_time")).getState().getValue()).doubleValue(), 0.01);
+        assertEquals(1132.0, ((Number) ((NumericAttribute) device.getAttrs().get("spot_quantity")).getState().getValue()).doubleValue(), 0.01);
+        assertEquals("SMS", ((TextAttribute) device.getAttrs().get("device_brand")).getValue());
+        assertEquals("8700", ((TextAttribute) device.getAttrs().get("device_model")).getValue());
+        assertEquals("V1.2", ((TextAttribute) device.getAttrs().get("software_version")).getValue());
+        assertEquals("0.0", ((TextAttribute) device.getAttrs().get("zero_point")).getValue());
+        assertEquals(10.0, ((Number) ((NumericAttribute) device.getAttrs().get("low_concentration_threshold")).getState().getValue()).doubleValue(), 0.01);
+        assertEquals(6382.0, ((Number) ((NumericAttribute) device.getAttrs().get("platform_runtime")).getState().getValue()).doubleValue(), 0.01);
+        assertEquals("0", ((TextAttribute) device.getAttrs().get("filter_quantity")).getValue());
+    }
+
+    /**
+     * 同一现场设置帧在 firmware_version=V2.1 误配下仍须完整解析扩展参数——
+     * 扩展参数按实际返回段数解析，不依赖版本配置。
+     */
+    @Test
+    public void testProcessResponse_SettingsData_FieldFrame_V2_1MisconfigStillParsesExtended() throws Exception {
+        initDeviceV2_1();
+
+        setupContextReceiveBuffer(context, "fpmset=0.0 1.0 0.0 1.0 ----- 0.0 ----- 45.0 0.0 1.0 ----- 0.0 1.0 40.0 1.0 10 0 240 16.5 16.7 1132 "
+                + "----- 45.0 0.0 0.3 ----- ----- ----- ----- 1.0 0.0 SMS 8700 V1.2 0.0 0 10 6382 20 12 14 1 1 0 1 1 PM10 1 0 0 "
+                + "----- ----- ----- ----- ----- ----- ----- ----- 56257$\r\n");
+        when(context.getNewValue()).thenReturn("fpmset$".getBytes());
+
+        Boolean result = (Boolean) invokePrivateMethod(device, "processResponse", context);
+
+        assertTrue("V2.1 误配下 58 参数帧仍须解析成功", result);
+        assertEquals("扩展参数须按实际段数解析（不依赖版本配置）", 6382.0,
+                ((Number) ((NumericAttribute) device.getAttrs().get("platform_runtime")).getState().getValue()).doubleValue(), 0.01);
+        assertEquals("0", ((TextAttribute) device.getAttrs().get("filter_quantity")).getValue());
+        assertEquals("V1.2", ((TextAttribute) device.getAttrs().get("software_version")).getValue());
+    }
+
+    /** 现场 V1.2 状态帧（36 段）在 firmware_version=V2.1 误配下扩展三项仍按段数解析。 */
+    @Test
+    public void testProcessResponse_StatusData_FieldFrame_V2_1MisconfigParsesExtended() throws Exception {
+        initDeviceV2_1();
+
+        setupContextReceiveBuffer(context, "0,PM10,0.0,-----,11940.1,102.9,0.0,-48.7,15.5,-----,-----,40.0,13.5,14.1,0.0,17.5,O,0,0,"
+                + "-----,-----,1135,0000,-----,-----,-----,-----,0.00,-----,17.5,102.9,,2,0.000000,0.000000,64897$\r\n");
+        when(context.getNewValue()).thenReturn("fpmtwc$".getBytes());
+
+        Boolean result = (Boolean) invokePrivateMethod(device, "processResponse", context);
+
+        assertTrue(result);
+        assertEquals(17.5, ((Number) ((NumericAttribute) device.getAttrs().get("average_temp")).getState().getValue()).doubleValue(), 0.01);
+        assertEquals(102.9, ((Number) ((NumericAttribute) device.getAttrs().get("average_pressure")).getState().getValue()).doubleValue(), 0.01);
+    }
+
     // ========== firmware_version V2.1 协议版本单元测试 ==========
 
     @Test
@@ -467,8 +586,6 @@ public class SMS8700BetaDeviceTest {
         assertEquals(26, SMS8700BetaDevice.ProtocolVersion.V2_1.getStatusParamCount());
         assertEquals(34, SMS8700BetaDevice.ProtocolVersion.V2_1.getSettingsParamCount());
         assertEquals(28, SMS8700BetaDevice.ProtocolVersion.V2_1.getStatusMinParts());
-        assertFalse(SMS8700BetaDevice.ProtocolVersion.V2_1.hasExtendedStatus());
-        assertFalse(SMS8700BetaDevice.ProtocolVersion.V2_1.hasExtendedSettings());
     }
 
     @Test
@@ -476,8 +593,8 @@ public class SMS8700BetaDeviceTest {
         assertEquals(SMS8700BetaDevice.ProtocolVersion.V251110, SMS8700BetaDevice.ProtocolVersion.fromConfig(null));
         assertEquals(SMS8700BetaDevice.ProtocolVersion.V251110, SMS8700BetaDevice.ProtocolVersion.fromConfig(""));
         assertEquals(SMS8700BetaDevice.ProtocolVersion.V251110, SMS8700BetaDevice.ProtocolVersion.fromConfig("V251110"));
-        assertTrue(SMS8700BetaDevice.ProtocolVersion.V251110.hasExtendedStatus());
-        assertTrue(SMS8700BetaDevice.ProtocolVersion.V251110.hasExtendedSettings());
+        assertEquals(31, SMS8700BetaDevice.ProtocolVersion.V251110.getStatusMinParts());
+        assertEquals(58, SMS8700BetaDevice.ProtocolVersion.V251110.getSettingsParamCount());
     }
 
     @Test
@@ -726,7 +843,7 @@ public class SMS8700BetaDeviceTest {
                 2500L, newLoadedDevice("2.5").pollIntervalMs);
     }
 
-    // ========== 自动质控命令测试（fpmaut$ / fpmget$） ==========
+    // ========== 自动质控测试（下发 fpmaut$ + 轮询 fpmdate$ / fpmget$） ==========
 
     @Test
     public void testAutoQcAttributesRegistered() throws Exception {
@@ -735,14 +852,15 @@ public class SMS8700BetaDeviceTest {
         Object cmdAttr = device.getAttrs().get("auto_qc_command");
         assertNotNull("auto_qc_command 属性应创建", cmdAttr);
         assertTrue(cmdAttr instanceof SMS8700BetaAutoQCCommandAttribute);
-        assertEquals("自动质控命令须注册两条命令",
-                java.util.Arrays.asList(SMS8700BetaAutoQCCommandAttribute.CMD_AUTO_QC_START,
-                        SMS8700BetaAutoQCCommandAttribute.CMD_AUTO_QC_RESULT),
+        assertEquals("自动质控仅保留一条下发命令（获取时间/结果改为周期轮询）",
+                java.util.Collections.singletonList(SMS8700BetaAutoQCCommandAttribute.CMD_AUTO_QC_START),
                 ((SMS8700BetaAutoQCCommandAttribute) cmdAttr).getCommands());
 
         assertTrue(device.getAttrs().get("auto_qc_time") instanceof TextAttribute);
         assertTrue(device.getAttrs().get("auto_qc_mass") instanceof NumericAttribute);
+        assertTrue(device.getAttrs().get("auto_qc_orig_film_coefficient") instanceof NumericAttribute);
         assertTrue(device.getAttrs().get("auto_qc_film_coefficient") instanceof NumericAttribute);
+        assertTrue(device.getAttrs().get("auto_qc_calibration_error") instanceof NumericAttribute);
     }
 
     /** 驱动命令属性内部应答解析（包可见缝）。 */
@@ -752,17 +870,24 @@ public class SMS8700BetaDeviceTest {
         return cmdAttr.processResponse(ctx);
     }
 
+    /** 驱动设备轮询应答解析（fpmdate$ / fpmget$ 经设备 processResponse）。 */
+    private Boolean drivePolledResponse(String sentCmd, String frame) throws Exception {
+        ByteResponseHandlingContext<byte[]> ctx = new ByteResponseHandlingContext<>(sentCmd.getBytes());
+        ctx.getReceiveBuffer().write(frame.getBytes());
+        return (Boolean) invokePrivateMethod(device, "processResponse", ctx);
+    }
+
     @Test
-    public void testAutoQcStartSuccessRecordsInstrumentTime() throws Exception {
+    public void testAutoQcStartSuccessReportsSuccessWithoutTime() throws Exception {
         initDevice();
         SMS8700BetaAutoQCCommandAttribute cmdAttr =
                 (SMS8700BetaAutoQCCommandAttribute) device.getAttrs().get("auto_qc_command");
 
         assertTrue(driveAutoQcResponse(cmdAttr, SMS8700BetaAutoQCCommandAttribute.CMD_AUTO_QC_START,
-                "fpmautok,20261211125630,1A2B$\r\n"));
+                "fpmautok,1A2B$\r\n"));
 
         TextAttribute timeAttr = (TextAttribute) device.getAttrs().get("auto_qc_time");
-        assertEquals("20261211125630", timeAttr.getValue());
+        assertNull("fpmautok 应答不携带仪器时间，时间由 fpmdate$ 轮询更新", timeAttr.getValue());
     }
 
     @Test
@@ -773,39 +898,83 @@ public class SMS8700BetaDeviceTest {
 
         assertFalse("fpmauterror 表示当前状态不允许自动质控，命令应报失败",
                 driveAutoQcResponse(cmdAttr, SMS8700BetaAutoQCCommandAttribute.CMD_AUTO_QC_START,
-                        "fpmauterror,20261211130100,1A2B$\r\n"));
+                        "fpmauterror,1A2B$\r\n"));
+    }
+
+    @Test
+    public void testInstrumentTimePollUpdatesFormattedTime() throws Exception {
+        initDevice();
+
+        assertTrue(drivePolledResponse("fpmdate$", "fpmdate:20261215105312,1A2B$\r\n"));
 
         TextAttribute timeAttr = (TextAttribute) device.getAttrs().get("auto_qc_time");
-        assertNull("失败应答不得把未执行的仪器时间写成成功时间", timeAttr.getValue());
+        assertEquals("仪器时间展示格式须为 yyyy-MM-dd HH:mm:ss",
+                "2026-12-15 10:53:12", timeAttr.getValue());
     }
 
     @Test
-    public void testAutoQcResultUpdatesMassAndCoefficient() throws Exception {
+    public void testInstrumentTimePollMalformedRejected() throws Exception {
         initDevice();
-        SMS8700BetaAutoQCCommandAttribute cmdAttr =
-                (SMS8700BetaAutoQCCommandAttribute) device.getAttrs().get("auto_qc_command");
 
-        assertTrue(driveAutoQcResponse(cmdAttr, SMS8700BetaAutoQCCommandAttribute.CMD_AUTO_QC_RESULT,
-                "fpmup,123.456789,0.987654,1A2B$\r\n"));
+        assertFalse("非 fpmdate 应答不得当作仪器时间",
+                drivePolledResponse("fpmdate$", "GARBAGE$\r\n"));
+        assertFalse("时间字段非 14 位数字须拒绝",
+                drivePolledResponse("fpmdate$", "fpmdate:20261215,1A2B$\r\n"));
+
+        TextAttribute timeAttr = (TextAttribute) device.getAttrs().get("auto_qc_time");
+        assertNull("非法应答不得写入仪器时间", timeAttr.getValue());
+    }
+
+    @Test
+    public void testAutoQcResultPollS2UpdatesMassCoefficientsAndError() throws Exception {
+        initDevice();
+
+        assertTrue(drivePolledResponse("fpmget$", "fpmup,2,123.4,0.9876,0.9875,1.23,1A2B$\r\n"));
 
         NumericAttribute massAttr = (NumericAttribute) device.getAttrs().get("auto_qc_mass");
-        NumericAttribute coefficientAttr = (NumericAttribute) device.getAttrs().get("auto_qc_film_coefficient");
-        assertEquals(123.456789, ((Number) massAttr.getState().getValue()).doubleValue(), 0.000001);
-        assertEquals(0.987654, ((Number) coefficientAttr.getState().getValue()).doubleValue(), 0.000001);
+        NumericAttribute origCoefficientAttr =
+                (NumericAttribute) device.getAttrs().get("auto_qc_orig_film_coefficient");
+        NumericAttribute newCoefficientAttr = (NumericAttribute) device.getAttrs().get("auto_qc_film_coefficient");
+        NumericAttribute errorAttr = (NumericAttribute) device.getAttrs().get("auto_qc_calibration_error");
+        assertEquals(123.4, ((Number) massAttr.getState().getValue()).doubleValue(), 0.000001);
+        assertEquals(0.9876, ((Number) origCoefficientAttr.getState().getValue()).doubleValue(), 0.000001);
+        assertEquals(0.9875, ((Number) newCoefficientAttr.getState().getValue()).doubleValue(), 0.000001);
+        assertEquals(1.23, ((Number) errorAttr.getState().getValue()).doubleValue(), 0.000001);
     }
 
     @Test
-    public void testAutoQcResultMalformedReportsFailure() throws Exception {
+    public void testAutoQcResultPollS0S1KeepLastValue() throws Exception {
         initDevice();
-        SMS8700BetaAutoQCCommandAttribute cmdAttr =
-                (SMS8700BetaAutoQCCommandAttribute) device.getAttrs().get("auto_qc_command");
 
-        assertFalse("数值非法的结果应答不得更新属性",
-                driveAutoQcResponse(cmdAttr, SMS8700BetaAutoQCCommandAttribute.CMD_AUTO_QC_RESULT,
-                        "fpmup,abc,0.1,1A2B$\r\n"));
-        assertFalse("非 fpmup 应答不得当作结果",
-                driveAutoQcResponse(cmdAttr, SMS8700BetaAutoQCCommandAttribute.CMD_AUTO_QC_RESULT,
-                        "GARBAGE$\r\n"));
+        assertTrue("S=0 未执行过质控属合法状态，不判失败",
+                drivePolledResponse("fpmget$", "fpmup,0,----,----,----,----,1A2B$\r\n"));
+        assertTrue("S=1 质控进行中属合法状态，不判失败",
+                drivePolledResponse("fpmget$", "fpmup,1,----,----,----,----,1A2B$\r\n"));
+
+        NumericAttribute massAttr = (NumericAttribute) device.getAttrs().get("auto_qc_mass");
+        assertNull("无结果状态不得写入结果属性", massAttr.getState());
+
+        // 先发布一次 S=2 有效结果，再回到 S=1：上次结果须保留
+        assertTrue(drivePolledResponse("fpmget$", "fpmup,2,12.3,0.5000,0.6000,0.10,1A2B$\r\n"));
+        assertTrue(drivePolledResponse("fpmget$", "fpmup,1,----,----,----,----,1A2B$\r\n"));
+        assertEquals("无结果状态须保留上次质控结果",
+                12.3, ((Number) massAttr.getState().getValue()).doubleValue(), 0.000001);
+    }
+
+    @Test
+    public void testAutoQcResultPollMalformedRejected() throws Exception {
+        initDevice();
+
+        assertFalse("质控状态非数字须拒绝",
+                drivePolledResponse("fpmget$", "fpmup,abc,0.1,0.2,0.3,1A2B$\r\n"));
+        assertFalse("未知质控状态须拒绝",
+                drivePolledResponse("fpmget$", "fpmup,9,0.1,0.2,0.3,1A2B$\r\n"));
+        assertFalse("S=2 但数值字段不足须拒绝",
+                drivePolledResponse("fpmget$", "fpmup,2,123.4,0.9876,1A2B$\r\n"));
+        assertFalse("S=2 数值非法须拒绝",
+                drivePolledResponse("fpmget$", "fpmup,2,----,----,----,----,1A2B$\r\n"));
+        assertFalse("非 fpmup 应答须拒绝",
+                drivePolledResponse("fpmget$", "GARBAGE$\r\n"));
     }
 
     @Test
@@ -816,6 +985,8 @@ public class SMS8700BetaDeviceTest {
 
         assertFalse("未注册命令不得下发",
                 cmdAttr.sendCommand("unknown_cmd").get(1, TimeUnit.SECONDS));
+        assertFalse("获取结果命令已移除，不得再下发",
+                cmdAttr.sendCommand("auto_qc_result").get(1, TimeUnit.SECONDS));
         verify(mockSerialSource, never()).asyncSendData(any(byte[].class));
     }
 
@@ -886,12 +1057,14 @@ public class SMS8700BetaDeviceTest {
             // 自动质控属性与命令选项
             TestTools.assertAttributeDisplayName(device, "auto_qc_command", "自动质控命令");
             TestTools.assertAttributeDisplayName(device, "auto_qc_time", "自动质控仪器时间");
-            TestTools.assertAttributeDisplayName(device, "auto_qc_mass", "自动质控MASS值");
-            TestTools.assertAttributeDisplayName(device, "auto_qc_film_coefficient", "自动质控膜系数");
+            TestTools.assertAttributeDisplayName(device, "auto_qc_mass", "自动质控MASS计算值");
+            TestTools.assertAttributeDisplayName(device, "auto_qc_orig_film_coefficient", "自动质控原Mass系数");
+            TestTools.assertAttributeDisplayName(device, "auto_qc_film_coefficient", "自动质控新Mass系数");
+            TestTools.assertAttributeDisplayName(device, "auto_qc_calibration_error", "自动质控校准误差");
             Map<String, String> autoQcCommands =
                     ((SMS8700BetaAutoQCCommandAttribute) device.getAttrs().get("auto_qc_command")).getOptionDict();
+            assertEquals("自动质控命令仅保留一条（获取时间/结果改为轮询）", 1, autoQcCommands.size());
             assertEquals("下发自动质控", autoQcCommands.get(SMS8700BetaAutoQCCommandAttribute.CMD_AUTO_QC_START));
-            assertEquals("获取自动质控结果", autoQcCommands.get(SMS8700BetaAutoQCCommandAttribute.CMD_AUTO_QC_RESULT));
         } finally {
             // 恢复i18n功能
             ResourceLoader.setLoadI18nResources(true);
@@ -974,16 +1147,16 @@ public class SMS8700BetaDeviceTest {
 
     /**
      * roundChain 段拆分行为等价锁：直调段体（每段=独立源锁事务里的段执行）。负向脚本还原
-     * 版本失配设备现场形态——realData/alarm 可解析而 status/settings 判不可用：前三段各判 false
-     * 仍须吞 true 照发后续段，末段经整轮聚合（roundCommandOutcome）上抛 false 驱动 SDK 断连态转移；
-     * 正向重跑验证段一每轮覆写聚合字段、无跨轮残留。
+     * 版本失配设备现场形态——realData/alarm/time/result 可解析而 status/settings 判不可用：
+     * 前五段各判 false 仍须吞 true 照发后续段，末段（fpmget$）经整轮聚合（roundCommandOutcome）
+     * 上抛 false 驱动 SDK 断连态转移；正向重跑验证段一每轮覆写聚合字段、无跨轮残留。
      */
     @Test
     public void testRoundChainSegments_EquivalentToLegacyChain() throws Exception {
         initDevice();
         when(mockSerialSource.asyncSendData(any(byte[].class))).thenReturn(CompletableFuture.completedFuture(true));
 
-        // Phase A（版本失配场景）：status/settings 解析拒绝，realData/alarm 可解析
+        // Phase A（版本失配场景）：status/settings 解析拒绝，其余四段可解析
         reset(mockResponseHandlerStrategy);
         when(mockResponseHandlerStrategy.handleResponse(any())).thenAnswer(invocation -> {
             ByteResponseHandlingContext<byte[]> ctx = invocation.getArgument(0);
@@ -992,9 +1165,10 @@ public class SMS8700BetaDeviceTest {
             switch (sentCmd) {
                 case "fpmtwc$": frame = "GARBAGE$\r\n"; break;
                 case "fpmset$": frame = "GARBAGE$\r\n"; break;
-                default: frame = sentCmd.equals("fpmchr$")
-                        ? "PM=---,113.7ug/m3,12C0$\r\n"
-                        : "PMERROR:0,0,0,0,0,0,0,0,0,BE01$\r\n"; break;
+                case "fpmchr$": frame = "PM=---,113.7ug/m3,12C0$\r\n"; break;
+                case "fpmerr$": frame = "PMERROR:0,0,0,0,0,0,0,0,0,BE01$\r\n"; break;
+                case "fpmdate$": frame = "fpmdate:20261215105312,1A2B$\r\n"; break;
+                default: frame = "fpmup,0,----,----,----,----,1A2B$\r\n"; break; // fpmget$：S=0 合法无结果
             }
             ctx.getReceiveBuffer().write(frame.getBytes());
             return CompletableFuture.completedFuture(invokePrivateMethod(device, "processResponse", ctx));
@@ -1004,18 +1178,24 @@ public class SMS8700BetaDeviceTest {
         CompletableFuture<Boolean> seg2 = device.readStatusData(mockSerialSource);
         CompletableFuture<Boolean> seg3 = device.readSettingsData(mockSerialSource);
         CompletableFuture<Boolean> seg4 = device.readAlarmData(mockSerialSource);
+        CompletableFuture<Boolean> seg5 = device.readInstrumentTime(mockSerialSource);
+        CompletableFuture<Boolean> seg6 = device.readAutoQcResult(mockSerialSource);
 
         assertTrue("段一解析成功上抛 true", seg1.get(5, TimeUnit.SECONDS));
         assertTrue("段二解析拒绝须吞 true，不得阻断后续段",
                 seg2.get(5, TimeUnit.SECONDS));
         assertTrue("段三解析拒绝须吞 true，不得阻断段四",
                 seg3.get(5, TimeUnit.SECONDS));
-        assertFalse("整轮聚合（status/settings 拒绝 && realData/alarm 可解析）须上抛 false",
-                seg4.get(5, TimeUnit.SECONDS));
+        assertTrue("段四（报警）解析成功须吞 true", seg4.get(5, TimeUnit.SECONDS));
+        assertTrue("段五（仪器时间）解析成功须吞 true", seg5.get(5, TimeUnit.SECONDS));
+        assertFalse("整轮聚合（status/settings 拒绝 && 其余可解析）须上抛 false",
+                seg6.get(5, TimeUnit.SECONDS));
         verify(mockSerialSource, times(1)).asyncSendData("fpmchr$".getBytes());
         verify(mockSerialSource, times(1)).asyncSendData("fpmtwc$".getBytes());
         verify(mockSerialSource, times(1)).asyncSendData("fpmset$".getBytes());
         verify(mockSerialSource, times(1)).asyncSendData("fpmerr$".getBytes());
+        verify(mockSerialSource, times(1)).asyncSendData("fpmdate$".getBytes());
+        verify(mockSerialSource, times(1)).asyncSendData("fpmget$".getBytes());
 
         // Phase B（全部可解析重跑）：段一每轮先覆写聚合字段——上一轮 false 无跨轮残留
         reset(mockResponseHandlerStrategy);
@@ -1030,7 +1210,9 @@ public class SMS8700BetaDeviceTest {
                 case "fpmset$": frame = "fpmset=-0.367 1.00000 0.108 1.00037 --- 2.000 --- 59 0.015 1.01574 --- 0.000 1.00000 "
                         + "50.0 0.95299 1587 0 2 16.50 16.67 1400 --- 35 0.0 0.28092 --- --- --- --- "
                         + "1.00000 0.000 SMS SMS8700Beta SMS8700BetaV1.0 0.000 1 3 14 4 2 360 1 1 0 V20235 1 ug/m3 True False 5 --- --- --- --- --- --- --- ---,35C0$\r\n"; break;
-                default: frame = "PMERROR:0,0,0,0,0,0,0,0,0,BE01$\r\n"; break;
+                case "fpmerr$": frame = "PMERROR:0,0,0,0,0,0,0,0,0,BE01$\r\n"; break;
+                case "fpmdate$": frame = "fpmdate:20261215105312,1A2B$\r\n"; break;
+                default: frame = "fpmup,2,1524.6,0.3008,0.2632,0.15,1A2B$\r\n"; break;
             }
             ctx.getReceiveBuffer().write(frame.getBytes());
             return CompletableFuture.completedFuture(invokePrivateMethod(device, "processResponse", ctx));
@@ -1039,12 +1221,16 @@ public class SMS8700BetaDeviceTest {
         CompletableFuture<Boolean> ok2 = device.readStatusData(mockSerialSource);
         CompletableFuture<Boolean> ok3 = device.readSettingsData(mockSerialSource);
         CompletableFuture<Boolean> ok4 = device.readAlarmData(mockSerialSource);
+        CompletableFuture<Boolean> ok5 = device.readInstrumentTime(mockSerialSource);
+        CompletableFuture<Boolean> ok6 = device.readAutoQcResult(mockSerialSource);
 
         assertTrue(ok1.get(5, TimeUnit.SECONDS));
         assertTrue(ok2.get(5, TimeUnit.SECONDS));
         assertTrue(ok3.get(5, TimeUnit.SECONDS));
-        assertTrue("四段全可解析时整轮聚合须为 true（段一覆写清除前轮 false 残留）",
-                ok4.get(5, TimeUnit.SECONDS));
+        assertTrue(ok4.get(5, TimeUnit.SECONDS));
+        assertTrue(ok5.get(5, TimeUnit.SECONDS));
+        assertTrue("六段全可解析时整轮聚合须为 true（段一覆写清除前轮 false 残留）",
+                ok6.get(5, TimeUnit.SECONDS));
         AQAttribute pmAttr = (AQAttribute) device.getAttrs().get("pm");
         NumericAttribute realtimeSignal = (NumericAttribute) device.getAttrs().get("realtime_signal");
         NumericAttribute envPressureIntercept = (NumericAttribute) device.getAttrs().get("env_pressure_intercept");
@@ -1054,6 +1240,10 @@ public class SMS8700BetaDeviceTest {
                 ((Number) realtimeSignal.getState().getValue()).doubleValue(), 0.01);
         assertEquals("设置段报文须逐字段解析发布", -0.367,
                 ((Number) envPressureIntercept.getState().getValue()).doubleValue(), 0.001);
+        assertEquals("仪器时间段须发布格式化时间", "2026-12-15 10:53:12",
+                ((TextAttribute) device.getAttrs().get("auto_qc_time")).getValue());
+        assertEquals("质控结果段须发布 MASS 计算值", 1524.6,
+                ((Number) ((NumericAttribute) device.getAttrs().get("auto_qc_mass")).getState().getValue()).doubleValue(), 0.001);
     }
 
     // ==================== 轮询观测垫片（句柄字段已删，经 round 入口探针观测） ====================

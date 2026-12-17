@@ -400,19 +400,22 @@ Float 解码：读出高字 `Rhi`、低字 `Rlo`，按字节序 `Rhi>>8, Rhi&0xF
 **串口 ASCII 协议**　**默认轮询：5 秒（`poll_interval_sec` 可配，0.01~60 秒）**
 
 与 SMS8700 共用设备类型 `air.monitor.pm`，通过型号区分：SMS8700Beta 走串口 ASCII，SMS8700 走 Modbus RTU。
-协议为被动应答（ECAT 为主站），每轮按序下发四类命令，命令之间内置 **300ms** 留隙（设备性能要求，盲发下一笔会应答错乱）：
+协议为被动应答，每轮按序下发六类命令，命令之间内置 **300ms** 留隙：
 
-| 命令 | 用途 | 响应示例 |
-|------|------|----------|
-| `fpmchr$` | 实时浓度 | `PM=---,113.7ug/m3,12C0$` |
-| `fpmtwc$` | 仪器状态（29 / 26 参数） | `[220554,PM10,117.3,...,983.9$` |
-| `fpmset$` | 仪器设置（58 / 34 参数） | `fpmset=-0.367 1.00000 ...$` |
-| `fpmerr$` | 报警（9 类 + 验证码） | `PMERROR:0,0,0,0,0,0,0,0,0,BE01$` |
+| 命令 | 用途 | 响应示例                                     |
+|------|------|------------------------------------------|
+| `fpmchr$` | 实时浓度 | `PM=---,113.7ug/m3,12C0$`                |
+| `fpmtwc$` | 仪器状态（29 / 26 参数） | `220554,PM10,117.3,...,983.9,64897$`     |
+| `fpmset$` | 仪器设置（58 / 34 参数） | `fpmset=-0.367 1.00000 ...,49345$`       |
+| `fpmerr$` | 报警（9 类 + 验证码） | `PMERROR:0,0,0,0,0,0,0,0,0,BE01$`        |
+| `fpmdate$` | 仪器时间 | `fpmdate:20261215105312,crc$`            |
+| `fpmget$` | 自动质控结果（质控状态 S） | `fpmup,2,1524.6,0.3008,0.2632,0.15,crc$` |
 
 完整响应帧以 `$\r\n` 结尾。可选顶层配置 `firmware_version`（缺省/非法按默认版本）：
 
 - 缺省 / `V251110`：仪器状态 **29** 参数、仪器设置 **58** 参数（含 S4、平均温度、平均压力与参数 35~58）；
 - `V2.1`：仪器状态 **26** 参数、仪器设置 **34** 参数（无 S4/平均温度/平均压力，无参数 35~58；兼容实际设备仅返回 31 个设置参数、无品牌/型号/版本的情形）。
+- 版本配置仅决定**最少段数门槛**；扩展参数（状态 S4/平均温度/平均压力、设置参数 35~50、品牌/型号/版本）按**实际返回段数**解析，版本配置偏差不会丢弃已返回的参数（V1.2 现场帧 58 参数 + CRC 已回归覆盖）。
 
 ### 核心属性
 
@@ -428,9 +431,11 @@ Float 解码：读出高字 `Rhi`、低字 `Rlo`，按字节序 `Rhi>>8, Rhi&0xF
 | ambient_pressure | 环境大气压 | 仪器状态 | kPa |
 | concentration_slope / concentration_intercept | 浓度斜率 / 截距 | 仪器设置 | — |
 | sampling_pipe_temp / chassis_temp / sample_gas_temp | 采样管 / 机箱 / 样气温度 | 仪器状态 | °C |
-| auto_qc_time | 自动质控仪器时间 | `fpmautok` 应答（YYYYmmddHHMMSS） | — |
-| auto_qc_mass | 自动质控 MASS 值 | `fpmup` 应答 | µg |
-| auto_qc_film_coefficient | 自动质控膜系数 | `fpmup` 应答 | — |
+| auto_qc_time | 自动质控仪器时间（展示 `yyyy-MM-dd HH:mm:ss`） | `fpmdate` 轮询应答 | — |
+| auto_qc_mass | 自动质控 MASS 计算值（1 位小数） | `fpmget` 轮询应答（S=2） | µg |
+| auto_qc_orig_film_coefficient | 自动质控原 Mass 系数（4 位小数） | `fpmget` 轮询应答（S=2） | — |
+| auto_qc_film_coefficient | 自动质控新 Mass 系数（4 位小数） | `fpmget` 轮询应答（S=2） | — |
+| auto_qc_calibration_error | 自动质控校准误差（2 位小数） | `fpmget` 轮询应答（S=2） | — |
 
 另有 `pm_status`（运行状态，只读）、`manual_status`（手动打标）、`general_alarm` / `alarm_info`（报警）、
 `auto_qc_command`（自动质控命令）等状态属性，
@@ -477,18 +482,44 @@ Float 解码：读出高字 `Rhi`、低字 `Rlo`，按字节序 `Rhi>>8, Rhi&0xF
 
 > 手工调试时连续命令之间请留 ≥300ms 间隙（集成轮询已内置）。
 
-### 自动质控（校准）命令
+### 自动质控（校准）
 
-通过物理设备的 `auto_qc_command` 命令属性下发（串口事务与周期轮询共用源锁，避免应答串帧）：
+**下发命令**：通过物理设备的 `auto_qc_command` 命令属性下发（串口事务与周期轮询共用源锁，避免应答串帧）：
 
 | 命令 | 下发帧 | 成功应答 | 说明 |
 |------|--------|----------|------|
-| `auto_qc_start`（下发自动质控） | `fpmaut$` | `fpmautok,YYYYmmddHHMMSS,crc$`（仪器时间、CRC） | 失败应答 `fpmauterror,YYYYmmddHHMMSS,crc$`：当前状态不允许自动质控 |
-| `auto_qc_result`（获取自动质控结果） | `fpmget$` | `fpmup,%.6f,%.6f,%04d$`（MASS 值、膜系数、校验和） | 结果写入 `auto_qc_mass` / `auto_qc_film_coefficient` |
+| `auto_qc_start`（下发自动质控） | `fpmaut$` | `fpmautok,crc$` | 失败应答 `fpmauterror,crc$`：当前状态不允许自动质控；应答不携带仪器时间 |
 
-- **时间窗约束**：自动质控只能按**仪器时间**在每小时 **56~59 分**下发，其他时段设备返回 `fpmauterror`；平台时钟与仪器时钟可能存在偏差，集成只做提示日志、不阻断下发，成功与否以设备应答为准。
+**周期轮询**：仪器时间与自动质控结果随轮询读取（每 5s，数采侧实时可见最近值）：
+
+| 轮询帧 | 成功应答 | 说明 |
+|--------|----------|------|
+| `fpmdate$` | `fpmdate:YYYYmmddHHMMSS,crc$` | 仪器时间写入 `auto_qc_time`（展示格式 `yyyy-MM-dd HH:mm:ss`） |
+| `fpmget$` | `fpmup,S,MASS计算值,原Mass系数,新Mass系数,校准误差,crc$`（S=0 未执行过质控 / S=1 质控进行中 / S=2 质控结束，数值小数位 1 / 4 / 4 / 2） | S=0/1 为合法无结果状态（数值位 `----`，保留上次值）；S=2 写入 `auto_qc_mass` / `auto_qc_orig_film_coefficient` / `auto_qc_film_coefficient` / `auto_qc_calibration_error` |
+
+- **时间窗约束**：自动质控只能按**仪器时间**在每小时 **56~59 分**下发，其他时段设备返回 `fpmauterror`；平台时钟与仪器时钟可能存在偏差，集成只做提示日志、不阻断下发，成功与否以设备应答为准；可用轮询到的 `auto_qc_time` 核对仪器时间窗。
 - **数据影响**：下位机执行自动质控期间，**下个小时的采样数据会受到影响**，请合理安排质控时间。
-- 下发成功后设备应答的仪器时间记录到 `auto_qc_time`；失败应答仅记 WARN 日志，不写成功时间。
+- 下发应答（`fpmautok` / `fpmauterror`）不携带仪器时间。
+
+串口调试示例：
+
+```
+# 下发自动质控（仪器时间 56~59 分内）
+发送：fpmaut$
+收← fpmautok,1A2B$
+
+# 轮询自动质控结果（S=0 未执行过质控 / S=1 质控进行中，均无结果）
+发送：fpmget$
+收← fpmup,0,----,----,----,----,1A2B$
+
+# 轮询自动质控结果（S=2 质控结束，结果有效）
+发送：fpmget$
+收← fpmup,2,123.4,0.9876,0.9875,1.23,1A2B$
+
+# 轮询仪器时间
+发送：fpmdate$
+收← fpmdate:20261215105312,1A2B$
+```
 
 ---
 

@@ -32,6 +32,7 @@ import com.ecat.integration.ModbusIntegration.ConfigSchemas.ModbusCommTypeSchema
 import com.ecat.integration.ModbusIntegration.ConfigSchemas.ModbusRtuCommConfigSchema;
 import com.ecat.integration.ModbusIntegration.ConfigSchemas.ModbusTcpCommConfigSchema;
 import com.ecat.integration.SaimosenIntegration.SMS8240Device;
+import com.ecat.integration.SaimosenIntegration.SMS8700BetaDevice;
 import com.ecat.integration.SaimosenIntegration.SaimosenIntegration;
 import com.ecat.integration.SaimosenIntegration.SmsDeviceBase;
 import com.ecat.integration.SerialIntegration.ConfigSchemas.SerialCommConfigSchema;
@@ -186,7 +187,7 @@ public class SaimosenConfigFlow extends AbstractConfigFlow {
         if (SaimosenIntegration.getProtocolByMode((String) userInput.get("model")).equals(SaimosenIntegration.Protocol.MODBUS.name())) {
             protocolSchema = new ModbusCommTypeSchema().createSchema();
         } else if (SaimosenIntegration.getProtocolByMode((String) userInput.get("model")).equals(SaimosenIntegration.Protocol.SERIAL.name())) {
-            protocolSchema = new SerialCommConfigSchema().createSchema();
+            protocolSchema = createSerialCommSchema((String) userInput.get("model"));
         }
         return showForm("protocol_select", protocolSchema, new HashMap<>());
     }
@@ -243,7 +244,7 @@ public class SaimosenConfigFlow extends AbstractConfigFlow {
         if (SaimosenIntegration.getProtocolByMode(model).equals(SaimosenIntegration.Protocol.MODBUS.name())) {
             protocolSchema = new ModbusCommTypeSchema().createSchema();
         } else if (SaimosenIntegration.getProtocolByMode(model).equals(SaimosenIntegration.Protocol.SERIAL.name())) {
-            protocolSchema = new SerialCommConfigSchema().createSchema();
+            protocolSchema = createSerialCommSchema(model);
         }
         return showForm("protocol_select", protocolSchema, new HashMap<>());
     }
@@ -279,7 +280,7 @@ public class SaimosenConfigFlow extends AbstractConfigFlow {
         if (SaimosenIntegration.getProtocolByMode(model).equals(SaimosenIntegration.Protocol.MODBUS.name())) {
             protocolSchema = new ModbusCommTypeSchema().createSchema();
         } else if (SaimosenIntegration.getProtocolByMode(model).equals(SaimosenIntegration.Protocol.SERIAL.name())) {
-            protocolSchema = new SerialCommConfigSchema().createSchema();
+            protocolSchema = createSerialCommSchema(model);
         }
         return showForm("protocol_select", protocolSchema, new HashMap<>());
     }
@@ -291,7 +292,7 @@ public class SaimosenConfigFlow extends AbstractConfigFlow {
             if (SaimosenIntegration.getProtocolByMode(model).equals(SaimosenIntegration.Protocol.MODBUS.name())) {
                 protocolSchema = new ModbusCommTypeSchema().createSchema();
             } else if (SaimosenIntegration.getProtocolByMode(model).equals(SaimosenIntegration.Protocol.SERIAL.name())) {
-                protocolSchema = new SerialCommConfigSchema().createSchema();
+                protocolSchema = createSerialCommSchema(model);
             }
             return showForm("protocol_select", protocolSchema, new HashMap<>());
         }
@@ -307,7 +308,7 @@ public class SaimosenConfigFlow extends AbstractConfigFlow {
             String protocol = (String) userInput.get("modbus_protocol");
             return showForm("comm_config", createCommConfigSchema(protocol), new HashMap<>());
         }else if (SaimosenIntegration.getProtocolByMode(model).equals(SaimosenIntegration.Protocol.SERIAL.name())) {
-            ConfigSchema schema = new SerialCommConfigSchema().createSchema();
+            ConfigSchema schema = createSerialCommSchema(model);
             Map<String, Object> errors = schema.validate(userInput);
             if (!errors.isEmpty()) {
                 return showForm("comm_config", schema, errors);
@@ -512,8 +513,8 @@ public class SaimosenConfigFlow extends AbstractConfigFlow {
         if (PM_CLASS.equals(deviceClass)) {
             schema.addField(new TextConfigItem("pm_model_tip", false,
                     "型号说明：\n"
-                        + "· SMS8700：Modbus RTU 协议，一次读取保持寄存器 0~27，设备为只读从站。\n"
-                        + "· SMS8700Beta：ASCII 串口协议（fpmchr$ / fpmtwc$ / fpmset$ / fpmerr$），"
+                        + "· SMS8700：Modbus RTU 协议。\n"
+                        + "· SMS8700Beta：ASCII 串口协议，"
                         + "下一步直接填写串口参数。")
                     .displayName("颗粒物型号说明"));
         }
@@ -588,6 +589,19 @@ public class SaimosenConfigFlow extends AbstractConfigFlow {
             .slaveId(slaveId)
             .build()
             .createSchema();
+    }
+
+    /** SMS8700Beta 串口通讯默认超时（ms）：长帧（fpmset ~250 字节）应答耗时超 500ms 默认档，表单默认提至 600。 */
+    private static final int SMS8700BETA_DEFAULT_SERIAL_TIMEOUT_MS = 600;
+
+    private ConfigSchema createSerialCommSchema(String model) {
+        if (SMS8700BetaDevice.MODEL.equals(model)) {
+            return SerialCommConfigSchema.builder()
+                .timeout(SMS8700BETA_DEFAULT_SERIAL_TIMEOUT_MS)
+                .build()
+                .createSchema();
+        }
+        return new SerialCommConfigSchema().createSchema();
     }
 
     private double resolveSlaveIdDefaultForForm() {

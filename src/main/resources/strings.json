@@ -1104,12 +1104,13 @@
       "alarm_info": "报警信息",
       "auto_qc_command": "自动质控命令",
       "auto_qc_command_commands": {
-        "auto_qc_start": "下发自动质控",
-        "auto_qc_result": "获取自动质控结果"
+        "auto_qc_start": "下发自动质控"
       },
       "auto_qc_time": "自动质控仪器时间",
-      "auto_qc_mass": "自动质控MASS值",
-      "auto_qc_film_coefficient": "自动质控膜系数"
+      "auto_qc_mass": "自动质控MASS计算值",
+      "auto_qc_orig_film_coefficient": "自动质控原Mass系数",
+      "auto_qc_film_coefficient": "自动质控新Mass系数",
+      "auto_qc_calibration_error": "自动质控校准误差"
     },
     "sms8600v2device": {
       "o3": "实时臭氧浓度",

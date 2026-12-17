@@ -231,6 +231,34 @@ public class SaimosenConfigFlowTest {
         }
     }
 
+    @Test
+    public void testSerialComm_Sms8700BetaPrefillsSixHundredMsTimeout() {
+        SaimosenConfigFlow local = new SaimosenConfigFlow();
+        local.getContext().setCoordinate("com.ecat:integration-saimosen");
+        local.executeUserStep(input("welcome", "ok"));
+        local.handleStep("device_config",
+            input("class_type_label", "说明", "class", "air.monitor.pm", "sn", "BETA-TIMEOUT"));
+        ConfigFlowResult serial = local.handleStep("device_mode_config",
+            input("model", "SMS8700Beta", "name", "Beta颗粒物"));
+        assertEquals("protocol_select", serial.getStepId());
+        assertEquals("SMS8700Beta 串口默认超时须为 600ms",
+            600.0, findField(serial.getSchema(), "timeout").getDefaultValue());
+    }
+
+    @Test
+    public void testSerialComm_OtherSerialModelKeepsFiveHundredMsTimeout() {
+        SaimosenConfigFlow local = new SaimosenConfigFlow();
+        local.getContext().setCoordinate("com.ecat:integration-saimosen");
+        local.executeUserStep(input("welcome", "ok"));
+        local.handleStep("device_config",
+            input("class_type_label", "说明", "class", "air.monitor.so2", "sn", "SO2-TIMEOUT"));
+        ConfigFlowResult serial = local.handleStep("device_mode_config",
+            input("model", "SMS8200V2", "name", "V2分析仪"));
+        assertEquals("protocol_select", serial.getStepId());
+        assertEquals("其他 SERIAL 机型串口默认超时保持 500ms",
+            500.0, findField(serial.getSchema(), "timeout").getDefaultValue());
+    }
+
     private void assertGasModels(String deviceClass, String sn, String v1, String v2) {
         SaimosenConfigFlow local = new SaimosenConfigFlow();
         local.getContext().setCoordinate("com.ecat:integration-saimosen");
