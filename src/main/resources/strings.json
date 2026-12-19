@@ -920,6 +920,88 @@
       },
       "board_slave_address": "采集板地址"
     },
+    "sms8220v2device": {
+      "zero_qc_command": "零点质控命令",
+      "zero_qc_command_commands": {
+        "start": "开始零点质控",
+        "stop": "关闭零点质控"
+      },
+      "flow_qc_command": "流量质控命令",
+      "flow_qc_command_commands": {
+        "start": "开始流量质控",
+        "stop": "关闭流量质控"
+      },
+      "emergency_stop_command": "紧急制动命令",
+      "emergency_stop_command_commands": {
+        "emergency_stop": "紧急制动"
+      },
+      "zero_qc_status": "零点质控状态",
+      "zero_qc_status_options": {
+        "0": "工作中",
+        "1": "成功",
+        "2": "失败"
+      },
+      "flow_qc_status": "流量质控状态",
+      "flow_qc_status_options": {
+        "0": "工作中",
+        "1": "成功",
+        "2": "失败"
+      },
+      "emergency_brake_status": "紧急制动状态",
+      "emergency_brake_status_options": {
+        "0": "工作中",
+        "1": "成功",
+        "2": "失败"
+      },
+      "runtime_seconds": "运行时间",
+      "relay_1": "继电器1",
+      "relay_1_options": {
+        "0": "断开",
+        "1": "闭合"
+      },
+      "relay_2": "继电器2",
+      "relay_2_options": {
+        "0": "断开",
+        "1": "闭合"
+      },
+      "relay_3": "继电器3",
+      "relay_3_options": {
+        "0": "断开",
+        "1": "闭合"
+      },
+      "relay_4": "继电器4",
+      "relay_4_options": {
+        "0": "断开",
+        "1": "闭合"
+      },
+      "main_valve_state": "主路球阀状态",
+      "main_valve_state_options": {
+        "0": "关闭",
+        "1": "打开",
+        "2": "异常",
+        "3": "动作中"
+      },
+      "bypass_valve_state": "旁路球阀状态",
+      "bypass_valve_state_options": {
+        "0": "关闭",
+        "1": "打开",
+        "2": "异常",
+        "3": "动作中"
+      },
+      "control_board_temp": "控温板温度",
+      "case_temp": "机箱温度",
+      "ambient_temp": "室外温度",
+      "ambient_humidity": "室外湿度",
+      "ambient_pressure": "室外大气压",
+      "working_flow": "工况流量",
+      "standard_flow": "标况流量",
+      "temperature_value": "温度值",
+      "absolute_pressure": "绝压值",
+      "standard_temp": "标况温度值",
+      "standard_pressure": "标况压力值",
+      "slope": "斜率K",
+      "intercept": "截距B"
+    },
     "sms8700pmdevice": {
       "pm1": "PM1浓度",
       "pm2_5": "PM2.5浓度",

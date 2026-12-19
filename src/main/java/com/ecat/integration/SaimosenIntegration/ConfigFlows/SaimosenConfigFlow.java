@@ -477,7 +477,7 @@ public class SaimosenConfigFlow extends AbstractConfigFlow {
         } else if (deviceClass.equals("air.monitor.pm")) {
             defaultName = "Saimosen SMS8700 颗粒物监测仪";
         }else if (deviceClass.equals("air.monitor.pm.qc")) {
-            defaultName = "Saimosen颗粒物零点校验仪";
+            defaultName = "颗粒物零点流量自动质控仪";
         }else if (deviceClass.equals("air.monitor.o3")) {
             defaultName = "Saimosen O3 分析仪";
         }else if (deviceClass.equals("air.monitor.no2")) {
@@ -507,7 +507,9 @@ public class SaimosenConfigFlow extends AbstractConfigFlow {
                         + "· SMS8220：单路颗粒物零点校验仪。\n"
                         + "· SMS8240：双路颗粒物零点校验仪；"
                         + "含两路矫正标况/工况流量、两路管路控制（0=贯通、1=关闭）与采集状态；"
-                        + "选此型号需填写仪表流量单位。")
+                        + "选此型号需填写仪表流量单位。\n"
+                        + "· SMS8220V2：颗粒物零点流量自动质控仪（流量/零点质控 Modbus 新协议）；"
+                        + "含紧急制动 0x0002、零点质控 0x0003、流量质控 0x0004 与 31 个实时数据寄存器。")
                     .displayName("颗粒物质控型号说明"));
         }
         if (PM_CLASS.equals(deviceClass)) {

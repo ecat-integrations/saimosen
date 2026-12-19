@@ -17,11 +17,14 @@
 | `air.monitor.pm` | SMS8700 | SMS8700PMDevice | Modbus RTU | 多粒径颗粒物自动监测仪  |
 | `air.monitor.pm` | SMS8700Beta | SMS8700BetaDevice | 串口 ASCII | 颗粒物自动监测仪（Beta 协议） |
 | `air.monitor.pm.qc` | SMS8220 | ParticulateZeroChecker | Modbus RTU | 颗粒物零点检查仪 |
+| `air.monitor.pm.qc` | SMS8240 | SMS8240Device | Modbus RTU | 双路颗粒物零点校验仪 |
+| `air.monitor.pm.qc` | SMS8220V2 | SMS8220V2Device | Modbus RTU | 颗粒物零点流量自动质控仪（Modbus V2.0） |
 | `power.supply.stabilizer` | IRP0501B | SmartPowerStabilizer | Modbus RTU | 智能电力稳压器 |
 | `sample.tube` | SMS6930 | SampleTube | Modbus RTU | 采样管加热器 |
 
 四参数分析仪（SO₂/CO/NOx/O₃）、质控仪、校准仪、采样管加热器、SMS8700Beta颗粒物监测仪 的轮询周期默认 **5 秒**（顶层键 `poll_interval_sec` 可配，范围 0.01-60 秒，支持小数）；
 SMS8700 颗粒物监测仪默认 **10 秒**（出厂节律，配置 `poll_interval_sec` 缺省/非法时仍按 10 秒运行）。
+SMS8220V2 颗粒物零点流量自动质控仪默认 **5 秒**（顶层键 `poll_interval_sec` 可配，范围 0.01-60 秒）。
 配置表单中采集间隔字段位于**设备型号选择步**，按机型分档预填：单型号类按该机型分档（如仅 SMS8700 时预填 **10 秒**）；
 `air.monitor.pm` 现含 SMS8700 / SMS8700Beta 两型号，选型前无法分档 → 预填通用默认 **5 秒**，运行时各机型 `load()` 仍按自身出厂档兜底（SMS8700 缺省/非法回退 10 秒，表单所见与运行时可解释）。
 
@@ -546,6 +549,87 @@ Float 解码：读出高字 `Rhi`、低字 `Rlo`，按字节序 `Rhi>>8, Rhi&0xF
 
 # PM2.5 零点检查停止（写起始地址 0x04 = 1）
 发送：05 06 00 04 00 01 08 4F
+```
+
+---
+
+## 颗粒物零点流量自动质控仪 (SMS8220V2 / SMS8220V2Device)
+
+**协议：** 颗粒物流量零点质控程序 Modbus RTU V2.0　**Slave ID：** 1（默认）　**波特率：** 9600-8-N-1
+**默认采集周期：** 5 秒（`poll_interval_sec` 可配）
+
+设备分两块寄存器，读取必须完整落在同一块内（跨块读取返回异常码 `0x02`）：
+
+### 1. 控制/状态寄存器（0x0000~0x0004）
+
+| 地址(Hex) | 属性 ID | 类型 | 读写 | 写入值 / 读回值 |
+|-----------|---------|------|------|-----------------|
+| 0x0002 | emergency_stop_command / emergency_brake_status | U16（状态为 StringSelect） | R/W | 写 0 = 紧急制动；读回状态 0=工作中、1=成功、2=失败 |
+| 0x0003 | zero_qc_command / zero_qc_status | U16（状态为 StringSelect） | R/W | 写 0 = 零点质控开始、1 = 零点质控关闭；读回状态 0=工作中、1=成功、2=失败 |
+| 0x0004 | flow_qc_command / flow_qc_status | U16（状态为 StringSelect） | R/W | 写 0 = 流量质控开始、1 = 流量质控关闭；读回状态 0=工作中、1=成功、2=失败 |
+
+逻辑命令属性：`zero_qc_command`（start→0 / stop→1）、`flow_qc_command`（start→0 / stop→1）、`emergency_stop_command`（emergency_stop→0）。
+
+> **读写语义：** 写入值是命令，读回值是执行状态。命令被接受后状态寄存器先置 0（工作中），PC 读取对应寄存器时 ARM 才根据球阀位置更新为 1（成功）或 2（失败）。开始成功条件：旁路阀打开、主路阀关闭；关闭成功条件：主路阀打开、旁路阀关闭。非法顺序时 ARM 只把状态写 2，不下发 MCU。球阀任一为 2（异常）时状态写 2 并写报警。
+
+### 2. 实时数据寄存器（0x0100~0x011E，31 个）
+
+**读取方式：** `0x03` 功能码，任意起始地址、任意长度（1~31，不跨块）。浮点为 IEEE754 单精度 ABCD（高字节在前）。
+
+| 寄存器 | 块内偏移 | 属性 ID | 数据类型 | 说明 |
+|--------|----------|---------|----------|------|
+| 0x0100~0x0101 | 0~1 | runtime_seconds | U32（高字在前） | 运行时间（秒） |
+| 0x0102 | 2 | relay_1 / relay_2 | U16 拆字节（StringSelect） | 高 8 位继电器 1、低 8 位继电器 2；0=断开、1=闭合（选项中文含义由 strings.json `*_options` 提供） |
+| 0x0103 | 3 | relay_3 / relay_4 | U16 拆字节（StringSelect） | 高 8 位继电器 3、低 8 位继电器 4；0=断开、1=闭合 |
+| 0x0104 | 4 | main_valve_state / bypass_valve_state | U16 拆字节（StringSelect） | 高 8 位主路球阀、低 8 位旁路球阀；0=关闭、1=打开、2=异常、3=动作中 |
+| 0x0105~0x0106 | 5~6 | control_board_temp | Float ABCD | 控温板温度（℃） |
+| 0x0107~0x0108 | 7~8 | case_temp | Float ABCD | 机箱温度（℃） |
+| 0x0109~0x010A | 9~10 | ambient_temp | Float ABCD | 室外温度（℃） |
+| 0x010B~0x010C | 11~12 | ambient_humidity | Float ABCD | 室外湿度（MCU 原始值，%） |
+| 0x010D~0x010E | 13~14 | ambient_pressure | Float ABCD | 室外大气压（kPa，MCU hPa/10） |
+| 0x010F~0x0110 | 15~16 | working_flow | Float ABCD | 工况流量（取 MCU 质量流量，L/min） |
+| 0x0111~0x0112 | 17~18 | standard_flow | Float ABCD | 标况流量（按 (质量流量 - B) / K 折算，L/min） |
+| 0x0113~0x0114 | 19~20 | temperature_value | Float ABCD | 温度值（℃） |
+| 0x0115~0x0116 | 21~22 | absolute_pressure | Float ABCD | 绝压值（MCU 原始值，kPa） |
+| 0x0117~0x0118 | 23~24 | standard_temp | Float ABCD | 标况温度值（MCU 原始值，℃） |
+| 0x0119~0x011A | 25~26 | standard_pressure | Float ABCD | 标况压力值（kPa） |
+| 0x011B~0x011C | 27~28 | slope | Float ABCD | 斜率 K（MCU 原始值，保留负号） |
+| 0x011D~0x011E | 29~30 | intercept | Float ABCD | 截距 B（MCU 原始值，保留负号） |
+
+### 3. 设备行为说明
+
+- **轮询：** 周期读取控制/状态块（`0x0002~0x0004`，3 个）与实时数据块（`0x0100~0x011E`，31 个）两段独立请求；任一读取失败则全部属性置 `MALFUNCTION`、设备状态 `ALARM`，不刷新 `lastUpdated`。
+- **协议校验：** 控制/状态寄存器仅接受 0/1/2，球阀状态仅接受 0/1/2/3；越界视为协议异常按通讯故障处理。
+- **紧急制动：** 写 `0x0002=0` 触发，可替代开始后的关闭且不受配对顺序限制；命令属性 `emergency_stop_command` 提供 `emergency_stop`（高优先级停止指令）。
+- **启动回正：** `start()` 延迟后读取实时球阀位；若不在安全位（主路开=1、旁路关=0），下发紧急制动 `0x0002=0`；可经配置 `restore_safe_on_start: false` 关闭；延迟定时器随设备移除 sweep 撤销。
+- **实时数据快照：** 读取时才取快照，同一帧共用；读取实时块不会覆盖 `0x0002~0x0004` 的状态值。
+
+### 4. 调试帧示例（Slave ID = 1）
+
+```
+# 读全部实时数据（0x0100 起 31 个寄存器）
+发送：01 03 01 00 00 1F 05 FE
+
+# 写零点质控开始（0x0003 = 0）
+发送：01 06 00 03 00 00 79 CA
+
+# 写零点质控关闭（0x0003 = 1）
+发送：01 06 00 03 00 01 B8 0A
+
+# 写流量质控开始（0x0004 = 0）
+发送：01 06 00 04 00 00 C8 0B
+
+# 写流量质控关闭（0x0004 = 1）
+发送：01 06 00 04 00 01 09 CB
+
+# 紧急制动（0x0002 = 0）
+发送：01 06 00 02 00 00 28 0A
+
+# 读零点质控状态（0x0003）
+发送：01 03 00 03 00 01 74 0A
+收← 01 03 02 00 00 B8 44（工作中 0）
+收← 01 03 02 00 01 79 84（成功 1）
+收← 01 03 02 00 02 39 85（失败 2）
 ```
 
 ---

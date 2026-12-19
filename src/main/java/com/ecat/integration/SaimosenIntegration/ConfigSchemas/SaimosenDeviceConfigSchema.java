@@ -85,6 +85,9 @@ public class SaimosenDeviceConfigSchema implements ConfigSchemaProvider {
                 .buildValidator())
             // 平台重启但板子未断电时，板子会停在"关闭"：启动后延迟回正贯通（可关闭）
             .addField(new BooleanConfigItem("restore_open_on_start", false, true)
-                .displayName("启动时自动恢复贯通"));
+                .displayName("启动时自动恢复贯通"))
+            // SMS8220V2（SMS8220V2Device）：启动后检查球阀位，非安全位（主路开/旁路关）时下发紧急制动（可关闭）
+            .addField(new BooleanConfigItem("restore_safe_on_start", false, true)
+                .displayName("启动时自动恢复安全流路"));
     }
 }

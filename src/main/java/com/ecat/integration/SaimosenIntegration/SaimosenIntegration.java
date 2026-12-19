@@ -91,12 +91,14 @@ public class SaimosenIntegration extends IntegrationDeviceBase {
         pmMap.put(SMS8700BetaDevice.MODEL, "SMS8700Beta（颗粒物自动监测仪，ASCII 串口）");
         MODEL_PROTOCOL_MAP.put(SMS8700BetaDevice.MODEL, Protocol.SERIAL.name());
         CLASS_MODEL_MAP.put("air.monitor.pm", pmMap);
-        // PM 零点校验仪：SMS8220（单路）/ SMS8240（双路）
+        // 颗粒物零点流量自动质控仪/零点校验仪：SMS8220（单路）/ SMS8240（双路）/ SMS8220V2（流量零点质控）
         Map<String, String> pmQcMap = new LinkedHashMap<>();
         pmQcMap.put("SMS8220", "SMS8220（单路颗粒物零点校验仪）");
         MODEL_PROTOCOL_MAP.put("SMS8220", Protocol.MODBUS.name());
         pmQcMap.put(SMS8240Device.MODEL, "SMS8240（双路颗粒物零点校验仪）");
         MODEL_PROTOCOL_MAP.put(SMS8240Device.MODEL, Protocol.MODBUS.name());
+        pmQcMap.put(SMS8220V2Device.MODEL, "SMS8220V2（颗粒物零点流量自动质控仪）");
+        MODEL_PROTOCOL_MAP.put(SMS8220V2Device.MODEL, Protocol.MODBUS.name());
         CLASS_MODEL_MAP.put("air.monitor.pm.qc", pmQcMap);
         // 校准仪（多型号示例）
         Map<String, String> calibratorMap = new HashMap<>();
@@ -173,9 +175,10 @@ public class SaimosenIntegration extends IntegrationDeviceBase {
                     }
                     break;
                 case AIR_MONITOR_PM_QC:
-                    // SMS8240 为独立双路机型（寄存器/端序/管路语义均与 SMS8220 不同），
-                    // 未显式选型号时保持既有 SMS8220 分支零变化
-                    if (SMS8240Device.MODEL.equals(model)) {
+                    // SMS8220V2（SMS8220V2Device）为新协议颗粒物质控器；SMS8240 为独立双路机型；未显式选型号时保持既有 SMS8220 分支零变化
+                    if (SMS8220V2Device.MODEL.equals(model)) {
+                        device = new SMS8220V2Device(entry);
+                    } else if (SMS8240Device.MODEL.equals(model)) {
                         device = new SMS8240Device(entry);
                     } else {
                         device = new ParticulateZeroChecker(entry);
