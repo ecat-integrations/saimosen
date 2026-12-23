@@ -8,7 +8,7 @@
     <relativePath />
   </parent>
   <artifactId>integration-saimosen</artifactId>
-  <version>4.3.0</version>
+  <version>4.4.0</version>
   <name>integration-saimosen</name>
   <dependencies>
     <dependency>
@@ -22,6 +22,14 @@
           <artifactId>integration-serial</artifactId>
           <version>5.0.0</version>
           <scope>provided</scope>
+      </dependency>
+      <!-- TCP 档 comm_settings 解析（SerialCommSettings.parse→TcpCommSettings）在测试里走读；
+           生产运行期由宿主按 serial 的 ecat-config.yml 依赖装载，不进本仓 fatjar -->
+      <dependency>
+          <groupId>com.ecat</groupId>
+          <artifactId>integration-tcp</artifactId>
+          <version>4.0.0</version>
+          <scope>test</scope>
       </dependency>
     <dependency>
       <groupId>com.ecat</groupId>

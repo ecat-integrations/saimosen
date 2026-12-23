@@ -30,6 +30,7 @@ import org.junit.Test;
 
 import java.lang.reflect.Method;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 import static org.junit.Assert.*;
@@ -155,7 +156,7 @@ public class SaimosenConfigFlowTest {
     @Test
     public void testCommConfig_PrefillsSlaveId_So2() {
         ConfigFlowResult result = walkToRtuCommConfig("air.monitor.so2", "SMS8200", "SO2-SID");
-        assertEquals("comm_config", result.getStepId());
+        assertEquals("modbus_comm_config", result.getStepId());
         assertEquals(4.0, findField(result.getSchema(), "slave_id").getDefaultValue());
     }
 
@@ -180,7 +181,7 @@ public class SaimosenConfigFlowTest {
     @Test
     public void testCommConfig_PersistsDefaultSlaveId_WhenOmitted() {
         walkToRtuCommConfig("air.monitor.so2", "SMS8200", "SO2-SID");
-        ConfigFlowResult result = flow.handleStep("comm_config", rtuCommInputWithoutSlave());
+        ConfigFlowResult result = flow.handleStep("modbus_comm_config", rtuCommInputWithoutSlave());
         assertEquals("final_confirm", result.getStepId());
         @SuppressWarnings("unchecked")
         Map<String, Object> comm = (Map<String, Object>) ctx.getEntryData().get("comm_settings");
@@ -194,7 +195,7 @@ public class SaimosenConfigFlowTest {
             input("class_type_label", "说明", "class", "air.monitor.so2", "sn", "SO2-TCP"));
         flow.handleStep("device_mode_config", input("model", "SMS8200", "name", "SO2 TCP"));
         ConfigFlowResult result = flow.handleStep("protocol_select", input("modbus_protocol", "TCP"));
-        assertEquals("comm_config", result.getStepId());
+        assertEquals("modbus_comm_config", result.getStepId());
         assertEquals(4.0, findField(result.getSchema(), "slave_id").getDefaultValue());
     }
 
@@ -222,9 +223,14 @@ public class SaimosenConfigFlowTest {
                 input("class_type_label", "说明", "class", row[0], "sn", row[2]));
             ConfigFlowResult serial = local.handleStep("device_mode_config",
                 input("model", row[1], "name", "V2分析仪"));
-            assertEquals(row[1] + " 应进入串口参数", "protocol_select", serial.getStepId());
-            assertNotNull(findField(serial.getSchema(), "serial_port"));
-            for (AbstractConfigItem<?> field : serial.getSchema().getFields()) {
+            assertEquals(row[1] + " 应进入传输通道选择（本地串口 / 串口服务器）",
+                "transport_select", serial.getStepId());
+            Map<String, Object> select = new LinkedHashMap<>();
+            select.put("transport", "serial");
+            ConfigFlowResult comm = local.handleStep("transport_select", select);
+            assertEquals("comm_config", comm.getStepId());
+            assertNotNull(findField(comm.getSchema(), "serial_port"));
+            for (AbstractConfigItem<?> field : comm.getSchema().getFields()) {
                 assertFalse(row[1] + " 不应出现 Modbus 协议选择",
                     "modbus_protocol".equals(field.getKey()));
             }
@@ -240,9 +246,12 @@ public class SaimosenConfigFlowTest {
             input("class_type_label", "说明", "class", "air.monitor.pm", "sn", "BETA-TIMEOUT"));
         ConfigFlowResult serial = local.handleStep("device_mode_config",
             input("model", "SMS8700Beta", "name", "Beta颗粒物"));
-        assertEquals("protocol_select", serial.getStepId());
+        assertEquals("transport_select", serial.getStepId());
+        Map<String, Object> select = new LinkedHashMap<>();
+        select.put("transport", "serial");
+        ConfigFlowResult comm = local.handleStep("transport_select", select);
         assertEquals("SMS8700Beta 串口默认超时须为 600ms",
-            600.0, findField(serial.getSchema(), "timeout").getDefaultValue());
+            600.0, findField(comm.getSchema(), "timeout").getDefaultValue());
     }
 
     @Test
@@ -254,9 +263,12 @@ public class SaimosenConfigFlowTest {
             input("class_type_label", "说明", "class", "air.monitor.so2", "sn", "SO2-TIMEOUT"));
         ConfigFlowResult serial = local.handleStep("device_mode_config",
             input("model", "SMS8200V2", "name", "V2分析仪"));
-        assertEquals("protocol_select", serial.getStepId());
+        assertEquals("transport_select", serial.getStepId());
+        Map<String, Object> select = new LinkedHashMap<>();
+        select.put("transport", "serial");
+        ConfigFlowResult comm = local.handleStep("transport_select", select);
         assertEquals("其他 SERIAL 机型串口默认超时保持 500ms",
-            500.0, findField(serial.getSchema(), "timeout").getDefaultValue());
+            500.0, findField(comm.getSchema(), "timeout").getDefaultValue());
     }
 
     private void assertGasModels(String deviceClass, String sn, String v1, String v2) {

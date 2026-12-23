@@ -35,6 +35,7 @@ import com.ecat.integration.SaimosenIntegration.SMS8240Device;
 import com.ecat.integration.SaimosenIntegration.SMS8700BetaDevice;
 import com.ecat.integration.SaimosenIntegration.SaimosenIntegration;
 import com.ecat.integration.SaimosenIntegration.SmsDeviceBase;
+import com.ecat.integration.SerialIntegration.ConfigFlows.SerialCommFlow;
 import com.ecat.integration.SerialIntegration.ConfigSchemas.SerialCommConfigSchema;
 
 import java.util.HashMap;
@@ -44,15 +45,15 @@ import java.util.Map;
 /**
  * Saimosen 设备配置流程
  * <p>
- * 流程步骤：user -> device_config -> device_mode_config -> [qc_config] -> protocol_select -> comm_config -> final_confirm
+ * 通讯分两条路：
  * <ul>
- *   <li>device_config: 设备基本配置（类型、序列号）</li>
- *   <li>device_mode_config: 设备型号选择 + 采集间隔（单型号类按机型分档预填：SMS8700 出厂档 10s；多型号类选型前无法分档，预填通用默认 5s）</li>
- *   <li>qc_config: 质控仪专用配置（采样管长度），仅选择质控仪时出现</li>
- *   <li>protocol_select: 选择 Modbus 协议类型（RTU/TCP）</li>
- *   <li>comm_config: 根据协议类型动态显示 RTU 或 TCP 通讯配置</li>
- *   <li>final_confirm: 确认并创建配置条目</li>
+ *   <li>Modbus 机型：protocol_select（RTU/TCP）→ modbus_comm_config（Modbus 仓 schema）。</li>
+ *   <li>直连串口机型（SERIAL）：挂载 serial 库子 flow（transport_select 选档 → comm_config 按档表单），
+ *       支持本地串口与串口服务器（transport=tcp）；SMS8700Beta serial 档缺省 timeout=600ms，其余 500ms。</li>
  * </ul>
+ *
+ * <p>流程步骤：user → device_config → device_mode_config → [qc_config/tube_config/flow_config]
+ * →（Modbus：protocol_select → modbus_comm_config ｜ SERIAL：transport_select → comm_config）→ final_confirm
  *
  * @author coffee
  */
@@ -76,6 +77,9 @@ public class SaimosenConfigFlow extends AbstractConfigFlow {
     /** 颗粒物监测仪设备类型标识（SMS8700 / SMS8700Beta 两型号）。 */
     private static final String PM_CLASS = "air.monitor.pm";
 
+    /** serial 子 flow 入口步 stepId——registerFlowStep 的返回值（SerialCommFlow 以 registerStepEntry 声明）。 */
+    private final String serialCommStepId;
+
     public SaimosenConfigFlow() {
         super();
 
@@ -88,8 +92,20 @@ public class SaimosenConfigFlow extends AbstractConfigFlow {
         registerStep("qc_config", this::stepQcConfig, "质控仪配置");
         registerStep("tube_config", this::stepTubeConfig, "采样管配置");
         registerStep("protocol_select", this::stepProtocolSelect, "协议选择");
-        registerStep("comm_config", this::stepCommConfig, "通讯配置");
+        // Modbus 分支专用通讯步（与 serial 子 flow 内部 comm_config 区分为不同 stepId）
+        registerStep("modbus_comm_config", this::stepModbusCommConfig, "Modbus 通讯配置");
         registerStep("final_confirm", this::stepFinalConfirm, "确认配置");
+
+        // SERIAL 机型：向 serial 库借两步通信步（transport_select 选档 → comm_config 按档表单），
+        // serial 档缺省 timeout 按机型分档（SMS8700Beta 长帧 600ms，其余 500ms）；子 flow 完成落宿主尾步
+        serialCommStepId = registerFlowStep(
+            SerialCommFlow.builder()
+                .defaults(entryData -> SerialCommConfigSchema.builder()
+                    .timeout(SMS8700BetaDevice.MODEL.equals(entryData.get("model"))
+                        ? SMS8700BETA_DEFAULT_SERIAL_TIMEOUT_MS : 500)
+                    .build())
+                .build(),
+            "final_confirm");
         // IMPORT_FLOW 发现入口已移除：其 discovery（绕过 web schema 预填 entryData）不适合经 air-device-manager 调用，
         // 且跳过 device_config 步致 uniqueId 不被生成（null uniqueId，见 bug-record-20260727-193500 + 框架 uniqueId 守卫）。
         // 设备创建统一走 USER flow（device_config 步设 uniqueId）。
@@ -183,13 +199,11 @@ public class SaimosenConfigFlow extends AbstractConfigFlow {
         if (SAMPLE_TUBE_CLASS.equals(deviceClass)) {
             return showForm("tube_config", createTubeConfigSchema(), new HashMap<>());
         }
-        ConfigSchema protocolSchema = null;
-        if (SaimosenIntegration.getProtocolByMode((String) userInput.get("model")).equals(SaimosenIntegration.Protocol.MODBUS.name())) {
-            protocolSchema = new ModbusCommTypeSchema().createSchema();
-        } else if (SaimosenIntegration.getProtocolByMode((String) userInput.get("model")).equals(SaimosenIntegration.Protocol.SERIAL.name())) {
-            protocolSchema = createSerialCommSchema((String) userInput.get("model"));
+        if (isModbusModel((String) userInput.get("model"))) {
+            return showForm("protocol_select", new ModbusCommTypeSchema().createSchema(), new HashMap<>());
         }
-        return showForm("protocol_select", protocolSchema, new HashMap<>());
+        // SERIAL 机型：进入 serial 子 flow 入口步（transport_select 选档：本地串口 / 串口服务器 TCP）
+        return handleStep(serialCommStepId, null);
     }
     /**
      * 颗粒物零点校验仪（SMS8240）专用配置步骤 - 仪表流量单位与启动回正开关。
@@ -240,13 +254,11 @@ public class SaimosenConfigFlow extends AbstractConfigFlow {
         }
         context.getEntryData().put("device_settings", deviceSettings);
         String model = (String) context.getEntryData().get("model");
-        ConfigSchema protocolSchema = null;
-        if (SaimosenIntegration.getProtocolByMode(model).equals(SaimosenIntegration.Protocol.MODBUS.name())) {
-            protocolSchema = new ModbusCommTypeSchema().createSchema();
-        } else if (SaimosenIntegration.getProtocolByMode(model).equals(SaimosenIntegration.Protocol.SERIAL.name())) {
-            protocolSchema = createSerialCommSchema(model);
+        if (isModbusModel(model)) {
+            return showForm("protocol_select", new ModbusCommTypeSchema().createSchema(), new HashMap<>());
         }
-        return showForm("protocol_select", protocolSchema, new HashMap<>());
+        // SERIAL 机型：进入 serial 子 flow 入口步（transport_select 选档）
+        return handleStep(serialCommStepId, null);
     }
 
     /**
@@ -276,64 +288,53 @@ public class SaimosenConfigFlow extends AbstractConfigFlow {
         }
         context.getEntryData().put("device_settings", deviceSettings);
         String model = (String) context.getEntryData().get("model");
-        ConfigSchema protocolSchema = null;
-        if (SaimosenIntegration.getProtocolByMode(model).equals(SaimosenIntegration.Protocol.MODBUS.name())) {
-            protocolSchema = new ModbusCommTypeSchema().createSchema();
-        } else if (SaimosenIntegration.getProtocolByMode(model).equals(SaimosenIntegration.Protocol.SERIAL.name())) {
-            protocolSchema = createSerialCommSchema(model);
+        if (isModbusModel(model)) {
+            return showForm("protocol_select", new ModbusCommTypeSchema().createSchema(), new HashMap<>());
         }
-        return showForm("protocol_select", protocolSchema, new HashMap<>());
+        // SERIAL 机型：进入 serial 子 flow 入口步（transport_select 选档）
+        return handleStep(serialCommStepId, null);
     }
 
     private ConfigFlowResult stepProtocolSelect(Map<String, Object> userInput) {
         String model = (String) context.getEntryData().get("model");
-        ConfigSchema protocolSchema = null;
+        // 越步防护：SERIAL 机型不应停在 Modbus 协议选择步，一律转 serial 子 flow（transport_select）
+        if (!isModbusModel(model)) {
+            return handleStep(serialCommStepId, null);
+        }
+        ConfigSchema schema = new ModbusCommTypeSchema().createSchema();
         if (userInput == null || userInput.isEmpty()) {
-            if (SaimosenIntegration.getProtocolByMode(model).equals(SaimosenIntegration.Protocol.MODBUS.name())) {
-                protocolSchema = new ModbusCommTypeSchema().createSchema();
-            } else if (SaimosenIntegration.getProtocolByMode(model).equals(SaimosenIntegration.Protocol.SERIAL.name())) {
-                protocolSchema = createSerialCommSchema(model);
-            }
-            return showForm("protocol_select", protocolSchema, new HashMap<>());
+            return showForm("protocol_select", schema, new HashMap<>());
         }
-        if (SaimosenIntegration.getProtocolByMode(model).equals(SaimosenIntegration.Protocol.MODBUS.name())) {
-            ConfigSchema schema = new ModbusCommTypeSchema().createSchema();
-            Map<String, Object> errors = schema.validate(userInput);
-            if (!errors.isEmpty()) {
-                return showForm("protocol_select", schema, errors);
-            }
-            // 保存选择的协议类型
-            context.getEntryData().putAll(userInput);
-            // 根据协议类型选择通讯配置 Schema
-            String protocol = (String) userInput.get("modbus_protocol");
-            return showForm("comm_config", createCommConfigSchema(protocol), new HashMap<>());
-        }else if (SaimosenIntegration.getProtocolByMode(model).equals(SaimosenIntegration.Protocol.SERIAL.name())) {
-            ConfigSchema schema = createSerialCommSchema(model);
-            Map<String, Object> errors = schema.validate(userInput);
-            if (!errors.isEmpty()) {
-                return showForm("comm_config", schema, errors);
-            }
-            context.getEntryData().put("comm_settings", userInput);
-            return showForm("final_confirm", createFinalConfirmSchema(), new HashMap<>());
-        }else{
-            return showForm("protocol_select", protocolSchema, new HashMap<>());
+        Map<String, Object> errors = schema.validate(userInput);
+        if (!errors.isEmpty()) {
+            return showForm("protocol_select", schema, errors);
         }
-
+        // 保存选择的协议类型
+        context.getEntryData().putAll(userInput);
+        // 根据协议类型选择通讯配置 Schema
+        String protocol = (String) userInput.get("modbus_protocol");
+        return showForm("modbus_comm_config", createCommConfigSchema(protocol), new HashMap<>());
     }
 
-    private ConfigFlowResult stepCommConfig(Map<String, Object> userInput) {
+    private ConfigFlowResult stepModbusCommConfig(Map<String, Object> userInput) {
         String protocol = (String) context.getEntryData().getOrDefault("modbus_protocol", "RTU");
         ConfigSchema schema = createCommConfigSchema(protocol);
         if (userInput == null || userInput.isEmpty()) {
-            return showForm("comm_config", schema, new HashMap<>());
+            return showForm("modbus_comm_config", schema, new HashMap<>());
         }
         applyDefaultSlaveIdIfAbsent(userInput);
         Map<String, Object> errors = schema.validate(userInput);
         if (!errors.isEmpty()) {
-            return showForm("comm_config", schema, errors);
+            return showForm("modbus_comm_config", schema, errors);
         }
         persistCommSettings(userInput);
         return showForm("final_confirm", createFinalConfirmSchema(), new HashMap<>());
+    }
+
+    /** 机型是否走 Modbus（其余一律直连串口 SERIAL → serial 子 flow）。 */
+    private static boolean isModbusModel(String model) {
+        return SaimosenIntegration.getProtocolByMode(model)
+            .equals(SaimosenIntegration.Protocol.MODBUS.name());
     }
 
     private ConfigFlowResult stepFinalConfirm(Map<String, Object> userInput) {
@@ -595,16 +596,6 @@ public class SaimosenConfigFlow extends AbstractConfigFlow {
 
     /** SMS8700Beta 串口通讯默认超时（ms）：长帧（fpmset ~250 字节）应答耗时超 500ms 默认档，表单默认提至 600。 */
     private static final int SMS8700BETA_DEFAULT_SERIAL_TIMEOUT_MS = 600;
-
-    private ConfigSchema createSerialCommSchema(String model) {
-        if (SMS8700BetaDevice.MODEL.equals(model)) {
-            return SerialCommConfigSchema.builder()
-                .timeout(SMS8700BETA_DEFAULT_SERIAL_TIMEOUT_MS)
-                .build()
-                .createSchema();
-        }
-        return new SerialCommConfigSchema().createSchema();
-    }
 
     private double resolveSlaveIdDefaultForForm() {
         Integer existing = parseSlaveId(existingCommSlaveId());

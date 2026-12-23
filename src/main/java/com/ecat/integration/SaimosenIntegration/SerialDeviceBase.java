@@ -5,14 +5,13 @@ import com.ecat.core.Device.DeviceBase;
 import com.ecat.core.Device.DeviceStatus;
 import com.ecat.core.EcatCore;
 import com.ecat.core.State.*;
+import com.ecat.integration.SerialIntegration.SerialCommSettings;
 import com.ecat.integration.SerialIntegration.SerialInfo;
 import com.ecat.integration.SerialIntegration.SerialIntegration;
 import com.ecat.integration.SerialIntegration.SerialSource;
-import com.fazecast.jSerialComm.SerialPort;
 
+import java.util.HashMap;
 import java.util.Map;
-
-import static org.apache.commons.lang3.math.NumberUtils.toInt;
 
 /**
  * XH device bacs class
@@ -41,45 +40,44 @@ public abstract class SerialDeviceBase extends DeviceBase {
         if(SerialDeviceBase.serialIntegration == null) {
             SerialDeviceBase.serialIntegration = (SerialIntegration) core.getIntegrationRegistry().getIntegration("integration-serial");
         }
-        
-        @SuppressWarnings("unchecked")
-        Map<String, Object> commSettings = (Map<String, Object>) config.get("comm_settings");
-        int parity;
-        switch ((String)commSettings.get("parity")) {
-            case "N":
-                parity = SerialPort.NO_PARITY;
-                break;
-            case "E":
-                parity = SerialPort.EVEN_PARITY;
-                break;
-            case "O":
-                parity = SerialPort.ODD_PARITY;
-                break;
-            default:
-                parity = SerialPort.NO_PARITY;
+        if (SerialDeviceBase.serialIntegration == null) {
+            throw new RuntimeException("Serial integration not found");
         }
-        // 流控 (value = SerialPort.FLOW_CONTROL_* 常量组合)
-        int flowControl = toInt((String) commSettings.getOrDefault("flow_control", "0"), 0);
 
-        // 超时时间（毫秒），默认 500。ConfigFlow numeric 字段落 entry 为 BigDecimal（500.0），
-        // 缺省/历史 entry 为 Integer——按 Number 统一收敛，字符串形态走本文件 toInt 惯例，
-        // 不得 (int) Object 硬转（线上建条目即 ClassCastException，bug-record-20260829-080117）
-        Object timeoutRaw = commSettings.getOrDefault("timeout", 500);
-        int timeout = (timeoutRaw instanceof Number)
-                ? ((Number) timeoutRaw).intValue()
-                : toInt(String.valueOf(timeoutRaw), 500);
-        // public SerialInfo(String portName, Integer baudrate, Integer dataBits, Integer stopBits, Integer parity) {
-        serialInfo = new SerialInfo(
-            (String) commSettings.get("serial_port"),
-            toInt((String) commSettings.get("baudrate")),
-            toInt((String) commSettings.get("data_bits")),
-            toInt((String) commSettings.get("stop_bits")),
-            parity,
-            flowControl,
-            timeout
-        );
+        // comm_settings（SERIAL/TCP 两档、枚举→常量映射、flow_control、timeout、缺省同源）整体交给
+        // serial 库类型化读端：TCP 档自动产出 host/port + TcpConfig（串口服务器 RTU over TCP）；
+        // SERIAL 档 parity 旧值 N/E/O 在入口归一为库域 None/Even/Odd（存量 entry 零迁移）
+        serialInfo = SerialCommSettings.parse(entryDataWithCanonicalCommSettings());
+    }
 
+    /**
+     * 构造交给 serial 库 parse 的 entryData：SERIAL 档 parity 归一（None/Even/Odd 原样；
+     * N/E/O 与大小写旧值映射为库域；域外回落 None——旧实现本就容错到无校验）；TCP 档字段原样交库。
+     */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> entryDataWithCanonicalCommSettings() {
+        Map<String, Object> rawComm = (Map<String, Object>) config.get("comm_settings");
+        Map<String, Object> comm = new HashMap<>();
+        if (rawComm != null) {
+            comm.putAll(rawComm);
+        }
+        if (!"tcp".equals(String.valueOf(comm.get("transport")).trim())) {
+            comm.put("parity", canonicalParity(comm.get("parity")));
+        }
+        Map<String, Object> entryData = new HashMap<>(config);
+        entryData.put("comm_settings", comm);
+        return entryData;
+    }
 
+    private static String canonicalParity(Object raw) {
+        String value = raw == null ? "" : raw.toString().trim();
+        if ("Even".equalsIgnoreCase(value) || "E".equalsIgnoreCase(value)) {
+            return "Even";
+        }
+        if ("Odd".equalsIgnoreCase(value) || "O".equalsIgnoreCase(value)) {
+            return "Odd";
+        }
+        return "None";
     }
 
     @Override
