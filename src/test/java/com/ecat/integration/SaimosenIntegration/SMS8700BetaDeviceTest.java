@@ -857,6 +857,7 @@ public class SMS8700BetaDeviceTest {
                 ((SMS8700BetaAutoQCCommandAttribute) cmdAttr).getCommands());
 
         assertTrue(device.getAttrs().get("auto_qc_time") instanceof TextAttribute);
+        assertTrue(device.getAttrs().get("auto_qc_standard_mass") instanceof NumericAttribute);
         assertTrue(device.getAttrs().get("auto_qc_mass") instanceof NumericAttribute);
         assertTrue(device.getAttrs().get("auto_qc_orig_film_coefficient") instanceof NumericAttribute);
         assertTrue(device.getAttrs().get("auto_qc_film_coefficient") instanceof NumericAttribute);
@@ -929,13 +930,15 @@ public class SMS8700BetaDeviceTest {
     public void testAutoQcResultPollS2UpdatesMassCoefficientsAndError() throws Exception {
         initDevice();
 
-        assertTrue(drivePolledResponse("fpmget$", "fpmup,2,123.4,0.9876,0.9875,1.23,1A2B$\r\n"));
+        assertTrue(drivePolledResponse("fpmget$", "fpmup,2,10.0,123.4,0.9876,0.9875,1.23,1A2B$\r\n"));
 
+        NumericAttribute standardMassAttr = (NumericAttribute) device.getAttrs().get("auto_qc_standard_mass");
         NumericAttribute massAttr = (NumericAttribute) device.getAttrs().get("auto_qc_mass");
         NumericAttribute origCoefficientAttr =
                 (NumericAttribute) device.getAttrs().get("auto_qc_orig_film_coefficient");
         NumericAttribute newCoefficientAttr = (NumericAttribute) device.getAttrs().get("auto_qc_film_coefficient");
         NumericAttribute errorAttr = (NumericAttribute) device.getAttrs().get("auto_qc_calibration_error");
+        assertEquals(10.0, ((Number) standardMassAttr.getState().getValue()).doubleValue(), 0.000001);
         assertEquals(123.4, ((Number) massAttr.getState().getValue()).doubleValue(), 0.000001);
         assertEquals(0.9876, ((Number) origCoefficientAttr.getState().getValue()).doubleValue(), 0.000001);
         assertEquals(0.9875, ((Number) newCoefficientAttr.getState().getValue()).doubleValue(), 0.000001);
@@ -946,17 +949,17 @@ public class SMS8700BetaDeviceTest {
     public void testAutoQcResultPollS0S1KeepLastValue() throws Exception {
         initDevice();
 
-        assertTrue("S=0 未执行过质控属合法状态，不判失败",
-                drivePolledResponse("fpmget$", "fpmup,0,----,----,----,----,1A2B$\r\n"));
-        assertTrue("S=1 质控进行中属合法状态，不判失败",
-                drivePolledResponse("fpmget$", "fpmup,1,----,----,----,----,1A2B$\r\n"));
+        assertTrue("S=0 未下发质控指令属合法状态，不判失败",
+                drivePolledResponse("fpmget$", "fpmup,0,----,----,----,----,----,1A2B$\r\n"));
+        assertTrue("S=1 质控中属合法状态，不判失败",
+                drivePolledResponse("fpmget$", "fpmup,1,----,----,----,----,----,1A2B$\r\n"));
 
         NumericAttribute massAttr = (NumericAttribute) device.getAttrs().get("auto_qc_mass");
         assertNull("无结果状态不得写入结果属性", massAttr.getState());
 
         // 先发布一次 S=2 有效结果，再回到 S=1：上次结果须保留
-        assertTrue(drivePolledResponse("fpmget$", "fpmup,2,12.3,0.5000,0.6000,0.10,1A2B$\r\n"));
-        assertTrue(drivePolledResponse("fpmget$", "fpmup,1,----,----,----,----,1A2B$\r\n"));
+        assertTrue(drivePolledResponse("fpmget$", "fpmup,2,10.0,12.3,0.5000,0.6000,0.10,1A2B$\r\n"));
+        assertTrue(drivePolledResponse("fpmget$", "fpmup,1,----,----,----,----,----,1A2B$\r\n"));
         assertEquals("无结果状态须保留上次质控结果",
                 12.3, ((Number) massAttr.getState().getValue()).doubleValue(), 0.000001);
     }
@@ -971,8 +974,10 @@ public class SMS8700BetaDeviceTest {
                 drivePolledResponse("fpmget$", "fpmup,9,0.1,0.2,0.3,1A2B$\r\n"));
         assertFalse("S=2 但数值字段不足须拒绝",
                 drivePolledResponse("fpmget$", "fpmup,2,123.4,0.9876,1A2B$\r\n"));
+        assertFalse("旧格式（无MASS标准值，4 数值字段）须拒绝",
+                drivePolledResponse("fpmget$", "fpmup,2,123.4,0.9876,0.9875,1.23,1A2B$\r\n"));
         assertFalse("S=2 数值非法须拒绝",
-                drivePolledResponse("fpmget$", "fpmup,2,----,----,----,----,1A2B$\r\n"));
+                drivePolledResponse("fpmget$", "fpmup,2,----,----,----,----,----,1A2B$\r\n"));
         assertFalse("非 fpmup 应答须拒绝",
                 drivePolledResponse("fpmget$", "GARBAGE$\r\n"));
     }
@@ -1057,6 +1062,7 @@ public class SMS8700BetaDeviceTest {
             // 自动质控属性与命令选项
             TestTools.assertAttributeDisplayName(device, "auto_qc_command", "自动质控命令");
             TestTools.assertAttributeDisplayName(device, "auto_qc_time", "自动质控仪器时间");
+            TestTools.assertAttributeDisplayName(device, "auto_qc_standard_mass", "自动质控MASS标准值");
             TestTools.assertAttributeDisplayName(device, "auto_qc_mass", "自动质控MASS计算值");
             TestTools.assertAttributeDisplayName(device, "auto_qc_orig_film_coefficient", "自动质控原Mass系数");
             TestTools.assertAttributeDisplayName(device, "auto_qc_film_coefficient", "自动质控新Mass系数");
@@ -1168,7 +1174,7 @@ public class SMS8700BetaDeviceTest {
                 case "fpmchr$": frame = "PM=---,113.7ug/m3,12C0$\r\n"; break;
                 case "fpmerr$": frame = "PMERROR:0,0,0,0,0,0,0,0,0,BE01$\r\n"; break;
                 case "fpmdate$": frame = "fpmdate:20261215105312,1A2B$\r\n"; break;
-                default: frame = "fpmup,0,----,----,----,----,1A2B$\r\n"; break; // fpmget$：S=0 合法无结果
+                default: frame = "fpmup,0,----,----,----,----,----,1A2B$\r\n"; break; // fpmget$：S=0 合法无结果
             }
             ctx.getReceiveBuffer().write(frame.getBytes());
             return CompletableFuture.completedFuture(invokePrivateMethod(device, "processResponse", ctx));
@@ -1212,7 +1218,7 @@ public class SMS8700BetaDeviceTest {
                         + "1.00000 0.000 SMS SMS8700Beta SMS8700BetaV1.0 0.000 1 3 14 4 2 360 1 1 0 V20235 1 ug/m3 True False 5 --- --- --- --- --- --- --- ---,35C0$\r\n"; break;
                 case "fpmerr$": frame = "PMERROR:0,0,0,0,0,0,0,0,0,BE01$\r\n"; break;
                 case "fpmdate$": frame = "fpmdate:20261215105312,1A2B$\r\n"; break;
-                default: frame = "fpmup,2,1524.6,0.3008,0.2632,0.15,1A2B$\r\n"; break;
+                default: frame = "fpmup,2,10.0,1524.6,0.3008,0.2632,0.15,1A2B$\r\n"; break;
             }
             ctx.getReceiveBuffer().write(frame.getBytes());
             return CompletableFuture.completedFuture(invokePrivateMethod(device, "processResponse", ctx));

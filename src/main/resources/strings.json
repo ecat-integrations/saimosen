@@ -1189,6 +1189,7 @@
         "auto_qc_start": "下发自动质控"
       },
       "auto_qc_time": "自动质控仪器时间",
+      "auto_qc_standard_mass": "自动质控MASS标准值",
       "auto_qc_mass": "自动质控MASS计算值",
       "auto_qc_orig_film_coefficient": "自动质控原Mass系数",
       "auto_qc_film_coefficient": "自动质控新Mass系数",

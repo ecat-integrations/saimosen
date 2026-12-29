@@ -412,7 +412,7 @@ Float 解码：读出高字 `Rhi`、低字 `Rlo`，按字节序 `Rhi>>8, Rhi&0xF
 | `fpmset$` | 仪器设置（58 / 34 参数） | `fpmset=-0.367 1.00000 ...,49345$`       |
 | `fpmerr$` | 报警（9 类 + 验证码） | `PMERROR:0,0,0,0,0,0,0,0,0,BE01$`        |
 | `fpmdate$` | 仪器时间 | `fpmdate:20261215105312,crc$`            |
-| `fpmget$` | 自动质控结果（质控状态 S） | `fpmup,2,1524.6,0.3008,0.2632,0.15,crc$` |
+| `fpmget$` | 自动质控结果（质控状态 S） | `fpmup,2,10.0,1524.6,0.3008,0.2632,0.15,crc$` |
 
 完整响应帧以 `$\r\n` 结尾。可选顶层配置 `firmware_version`（缺省/非法按默认版本）：
 
@@ -435,6 +435,7 @@ Float 解码：读出高字 `Rhi`、低字 `Rlo`，按字节序 `Rhi>>8, Rhi&0xF
 | concentration_slope / concentration_intercept | 浓度斜率 / 截距 | 仪器设置 | — |
 | sampling_pipe_temp / chassis_temp / sample_gas_temp | 采样管 / 机箱 / 样气温度 | 仪器状态 | °C |
 | auto_qc_time | 自动质控仪器时间（展示 `yyyy-MM-dd HH:mm:ss`） | `fpmdate` 轮询应答 | — |
+| auto_qc_standard_mass | 自动质控 MASS 标准值 | `fpmget` 轮询应答（S=2） | µg |
 | auto_qc_mass | 自动质控 MASS 计算值（1 位小数） | `fpmget` 轮询应答（S=2） | µg |
 | auto_qc_orig_film_coefficient | 自动质控原 Mass 系数（4 位小数） | `fpmget` 轮询应答（S=2） | — |
 | auto_qc_film_coefficient | 自动质控新 Mass 系数（4 位小数） | `fpmget` 轮询应答（S=2） | — |
@@ -498,7 +499,7 @@ Float 解码：读出高字 `Rhi`、低字 `Rlo`，按字节序 `Rhi>>8, Rhi&0xF
 | 轮询帧 | 成功应答 | 说明 |
 |--------|----------|------|
 | `fpmdate$` | `fpmdate:YYYYmmddHHMMSS,crc$` | 仪器时间写入 `auto_qc_time`（展示格式 `yyyy-MM-dd HH:mm:ss`） |
-| `fpmget$` | `fpmup,S,MASS计算值,原Mass系数,新Mass系数,校准误差,crc$`（S=0 未执行过质控 / S=1 质控进行中 / S=2 质控结束，数值小数位 1 / 4 / 4 / 2） | S=0/1 为合法无结果状态（数值位 `----`，保留上次值）；S=2 写入 `auto_qc_mass` / `auto_qc_orig_film_coefficient` / `auto_qc_film_coefficient` / `auto_qc_calibration_error` |
+| `fpmget$` | `fpmup,S,MASS标准值,MASS计算值,原Mass系数,新Mass系数,校准误差,crc$`（S=0 未下发质控 / S=1 质控中 / S=2 质控结束，计算值小数位 1、原/新系数 4、误差 2） | S=0/1 为合法无结果状态（数值位 `----`，保留上次值）；S=2 写入 `auto_qc_standard_mass` / `auto_qc_mass` / `auto_qc_orig_film_coefficient` / `auto_qc_film_coefficient` / `auto_qc_calibration_error` |
 
 - **时间窗约束**：自动质控只能按**仪器时间**在每小时 **56~59 分**下发，其他时段设备返回 `fpmauterror`；平台时钟与仪器时钟可能存在偏差，集成只做提示日志、不阻断下发，成功与否以设备应答为准；可用轮询到的 `auto_qc_time` 核对仪器时间窗。
 - **数据影响**：下位机执行自动质控期间，**下个小时的采样数据会受到影响**，请合理安排质控时间。
@@ -513,11 +514,11 @@ Float 解码：读出高字 `Rhi`、低字 `Rlo`，按字节序 `Rhi>>8, Rhi&0xF
 
 # 轮询自动质控结果（S=0 未执行过质控 / S=1 质控进行中，均无结果）
 发送：fpmget$
-收← fpmup,0,----,----,----,----,1A2B$
+收← fpmup,0,----,----,----,----,----,1A2B$
 
 # 轮询自动质控结果（S=2 质控结束，结果有效）
 发送：fpmget$
-收← fpmup,2,123.4,0.9876,0.9875,1.23,1A2B$
+收← fpmup,2,10.0,123.4,0.9876,0.9875,1.23,1A2B$
 
 # 轮询仪器时间
 发送：fpmdate$

@@ -368,6 +368,8 @@ public class SMS8700BetaDevice extends SerialDeviceBase {
         setAttribute(new SMS8700BetaAutoQCCommandAttribute("auto_qc_command",
                 AttributeClass.DISPATCH_COMMAND, serialSource));
         setAttribute(new TextAttribute("auto_qc_time", AttributeClass.TEXT, null, null, false));
+        setAttribute(new NumericAttribute("auto_qc_standard_mass", AttributeClass.PM10,
+                WeightUnit.UG, WeightUnit.UG, 1, true, false));
         setAttribute(new NumericAttribute("auto_qc_mass", AttributeClass.PM10,
                 WeightUnit.UG, WeightUnit.UG, 1, true, false));
         setAttribute(new NumericAttribute("auto_qc_orig_film_coefficient", AttributeClass.VALUE,
@@ -398,8 +400,11 @@ public class SMS8700BetaDevice extends SerialDeviceBase {
         }
     }
 
-    /** 自动质控结果：更新 MASS 计算值、原/新 Mass 系数与校准误差。 */
-    private void updateAutoQcResult(double mass, double originalCoefficient, double newCoefficient, double calibrationError) {
+    /** 自动质控结果：更新 MASS 标准值、MASS 计算值、原/新 Mass 系数与校准误差。 */
+    private void updateAutoQcResult(double standardMass, double mass,
+                                    double originalCoefficient, double newCoefficient,
+                                    double calibrationError) {
+        updateAutoQcNumericAttribute("auto_qc_standard_mass", standardMass);
         updateAutoQcNumericAttribute("auto_qc_mass", mass);
         updateAutoQcNumericAttribute("auto_qc_orig_film_coefficient", originalCoefficient);
         updateAutoQcNumericAttribute("auto_qc_film_coefficient", newCoefficient);
@@ -500,7 +505,7 @@ public class SMS8700BetaDevice extends SerialDeviceBase {
                 // 处理仪器时间响应（fpmdate:YYYYmmddHHMMSS,crc$）
                 return parseInstrumentTimeResponse(result);
             } else if (sentCmd.equals(AUTO_QC_RESULT_CMD)) {
-                // 处理自动质控结果响应（fpmup,S,MASS计算值,原Mass系数,新Mass系数,校准误差,crc$）
+                // 处理自动质控结果响应（fpmup,S,MASS标准值,MASS计算值,原Mass系数,新Mass系数,校准误差,crc$）
                 return parseAutoQcResultResponse(result);
             }
         }
@@ -835,9 +840,9 @@ public class SMS8700BetaDevice extends SerialDeviceBase {
     }
 
     /**
-     * 自动质控结果解析（轮询）：fpmup,S,MASS计算值,原Mass系数,新Mass系数,校准误差,crc$。
-     * S=0（未执行过质控）/ S=1（质控进行中）属合法状态：无结果、保留上次值，不判失败；
-     * S=2 解析四项数值更新属性。轮询日志走 debug，避免每 5s 刷屏。
+     * 自动质控结果解析（轮询）：fpmup,S,MASS标准值,MASS计算值,原Mass系数,新Mass系数,校准误差,crc$。
+     * S=0（未下发质控）/ S=1（质控中）属合法状态：无结果、保留上次值，不判失败；
+     * S=2 解析五项数值更新属性。轮询日志走 debug，避免每 5s 刷屏。
      *
      * @return true = 应答合法（含无结果的 S=0/1）；false = 格式/状态/数值非法
      */
@@ -857,25 +862,26 @@ public class SMS8700BetaDevice extends SerialDeviceBase {
         }
         if (qcState == 0 || qcState == 1) {
             log.debug("SMS8700Beta 自动质控结果：S={}（{}），无结果，保留上次值",
-                    qcState, qcState == 0 ? "未执行过质控" : "质控进行中");
+                    qcState, qcState == 0 ? "未下发质控指令" : "质控中");
             return true;
         }
         if (qcState != 2) {
             log.warn("SMS8700Beta 自动质控结果应答未知质控状态 S=" + qcState + ": " + result);
             return false;
         }
-        if (parts.length < 5) {
+        if (parts.length < 6) {
             log.warn("SMS8700Beta 自动质控结果应答字段不足: " + result);
             return false;
         }
         try {
-            double mass = Double.parseDouble(parts[1].trim());
-            double originalCoefficient = Double.parseDouble(parts[2].trim());
-            double newCoefficient = Double.parseDouble(parts[3].trim());
-            double calibrationError = Double.parseDouble(parts[4].trim());
-            updateAutoQcResult(mass, originalCoefficient, newCoefficient, calibrationError);
-            log.debug("SMS8700Beta 自动质控结果: MASS={}, 原Mass系数={}, 新Mass系数={}, 校准误差={}",
-                    mass, originalCoefficient, newCoefficient, calibrationError);
+            double standardMass = Double.parseDouble(parts[1].trim());
+            double mass = Double.parseDouble(parts[2].trim());
+            double originalCoefficient = Double.parseDouble(parts[3].trim());
+            double newCoefficient = Double.parseDouble(parts[4].trim());
+            double calibrationError = Double.parseDouble(parts[5].trim());
+            updateAutoQcResult(standardMass, mass, originalCoefficient, newCoefficient, calibrationError);
+            log.debug("SMS8700Beta 自动质控结果: MASS标准值={}, MASS计算值={}, 原Mass系数={}, 新Mass系数={}, 校准误差={}",
+                    standardMass, mass, originalCoefficient, newCoefficient, calibrationError);
             return true;
         } catch (NumberFormatException e) {
             log.warn("SMS8700Beta 自动质控结果数值解析失败: " + result);
